@@ -69,6 +69,9 @@ public sealed class SurfaceMap
         _ => 0,
     };
 
+    /// <summary>Sektory, které se nepodařilo přečíst (ani slabě) — v obrazu .IMD zůstanou nečitelné.</summary>
+    public HashSet<long> UnreadableLbas() => Where(s => s != SectorStatus.Ok && s != SectorStatus.Weak).ToHashSet();
+
     public int Count(SectorStatus s) => _status.Count(x => x == s);
 
     public IEnumerable<long> Where(Func<SectorStatus, bool> pred)

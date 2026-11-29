@@ -62,7 +62,7 @@ internal static class GwCommands
         var fmt = ChooseFormat(gw, profileId);
         var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
         ShowRead(r);
-        ImageFile.Save(r.Image, output);
+        ImageFile.Save(r.Image, output, r.Map.UnreadableLbas());
         Ui.Ok($"Uloženo: {output} ({fmt})");
         return r.Map.Problems.Any() ? 4 : 0;
     }
@@ -144,7 +144,7 @@ internal static class GwCommands
 
         var fmt = ChooseFormat(gw, profileId);
         var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
-        if (saveImage != null) { ImageFile.Save(r.Image, saveImage); Ui.Dim($"  Obsah uložen do {saveImage}"); }
+        if (saveImage != null) { ImageFile.Save(r.Image, saveImage, r.Map.UnreadableLbas()); Ui.Dim($"  Obsah uložen do {saveImage}"); }
         ShowRead(r);
 
         if (mode != WriteTestMode.None)

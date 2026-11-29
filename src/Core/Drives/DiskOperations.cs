@@ -17,6 +17,12 @@ public sealed class OperationException : Exception
 public sealed record BadSector(int Track, int Side, int Sector, string Error)
 {
     public override string ToString() => Tr.F("stopa {0}, strana {1}, sektor {2}: {3}", Track, Side, Sector, Error);
+
+    /// <summary>Pořadová čísla (LBA) sektorů v obrazu dané geometrie; sektory mimo obraz se vynechají.</summary>
+    public static HashSet<long> ToLbas(IEnumerable<BadSector> sectors, DiskGeometry geometry) =>
+        sectors.Where(b => b.Track >= 0 && b.Track < geometry.Tracks && b.Side >= 0 && b.Side < geometry.Sides
+                           && b.Sector >= 1 && b.Sector <= geometry.SectorsPerTrack)
+               .Select(b => geometry.Lba(b.Track, b.Side, b.Sector - 1)).ToHashSet();
 }
 
 public sealed class OperationResult

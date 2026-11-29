@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using AtariFloppy.Core.I18n;
 
@@ -30,6 +31,8 @@ public enum ImageKind
     CpcDsk,
     /// <summary>Amiga .DMS (Disk Masher) — zabalený ADF.</summary>
     Dms,
+    /// <summary>ImageDisk (.IMD) — sektory se stavem čtení a rozložením stop.</summary>
+    Imd,
 }
 
 public sealed class LoadedImage
@@ -43,6 +46,10 @@ public sealed class LoadedImage
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
     /// <summary>Text přibalený k obrazu (banner a FILE_ID.DIZ v DMS).</summary>
     public string? Text { get; init; }
+    /// <summary>Počet sektorů, které obraz označuje jako nenormální (IMD: nečitelný, smazaná značka, chyba dat).</summary>
+    public int DefectiveSectors { get; init; }
+    /// <summary>Sektory, pro které obraz nemá data (IMD: nečitelné) — při převodu do dalšího IMD zůstanou nečitelné.</summary>
+    public ISet<long>? UnavailableLbas { get; init; }
     /// <summary>Obraz Amigy podle typu souboru — i disketa bez AmigaDOS (hra s vlastním zavaděčem).</summary>
     public bool IsAmiga => Kind is ImageKind.Adf or ImageKind.Dms;
 }
@@ -63,6 +70,7 @@ public static class ImageFile
         ImageKind.RawImg => Tr.T("holý obraz (.IMG / .IMA / .VFD / .DSK / .D81)"),
         ImageKind.CpcDsk => ".DSK Amstrad CPC / Spectrum +3",
         ImageKind.Dms => Tr.T(".DMS (Disk Masher — zabalený obraz Amigy)"),
+        ImageKind.Imd => ".IMD (ImageDisk)",
         _ => Tr.T("neznámý formát"),
     };
 
@@ -75,6 +83,7 @@ public static class ImageFile
         if (StartsWith(head, "HXCPICFE") || StartsWith(head, "HXCHFEV3")) return ImageKind.Hfe;
         if (StartsWith(head, "MV - CPC") || StartsWith(head, "EXTENDED CPC DSK")) return ImageKind.CpcDsk;
         if (DmsFormat.IsDms(head)) return ImageKind.Dms;
+        if (ImdFormat.IsImd(head)) return ImageKind.Imd;
         if (MsaFormat.IsMsa(head) && ext == ".msa") return ImageKind.Msa;
         if (DimFormat.IsDim(head) && ext == ".dim") return ImageKind.Dim;
         return ext switch
@@ -89,6 +98,7 @@ public static class ImageFile
             ".raw" => ImageKind.KryoFlux,
             ".adf" => ImageKind.Adf,
             ".dms" => ImageKind.Dms,
+            ".imd" => ImageKind.Imd,
             ".img" or ".ima" or ".vfd" or ".dsk" or ".d81" or ".flp" => ImageKind.RawImg,
             _ => MsaFormat.IsMsa(head) ? ImageKind.Msa : ImageKind.Unknown,
         };
@@ -102,6 +112,8 @@ public static class ImageFile
         DiskImage? img = null;
         string? reason = null, text = null;
         IReadOnlyList<string> warnings = Array.Empty<string>();
+        int defectiveSectors = 0;
+        ISet<long>? unavailable = null;
         switch (kind)
         {
             case ImageKind.St:
@@ -123,6 +135,18 @@ public static class ImageFile
                 }
                 catch (InvalidDataException e) { reason = e.Message; }
                 break;
+            case ImageKind.Imd:
+                try
+                {
+                    var imd = ImdFormat.Load(bytes);
+                    img = imd.Image;
+                    text = imd.Text;
+                    warnings = imd.Warnings;
+                    defectiveSectors = imd.Problems.Count;
+                    unavailable = imd.Problems.Where(p => p.Status == ImdSectorStatus.Unavailable).Select(p => p.Lba).ToHashSet();
+                }
+                catch (InvalidDataException e) { reason = e.Message; }
+                break;
             case ImageKind.Scp:
                 reason = Tr.T("Magnetický tok — seznam souborů z něj neukážu. Sektory PC / Atari / MSX diskety z něj vytáhne Záchrana sektorů…, na disketu ho zapíše Greaseweazle.");
                 break;
@@ -139,10 +163,11 @@ public static class ImageFile
                 else reason = Tr.T("Formát souboru se nepodařilo rozpoznat.");
                 break;
         }
-        return new LoadedImage { Kind = kind, Image = img, NotLoadedReason = reason, FileSize = bytes.Length, Warnings = warnings, Text = text };
+        return new LoadedImage { Kind = kind, Image = img, NotLoadedReason = reason, FileSize = bytes.Length, Warnings = warnings, Text = text, DefectiveSectors = defectiveSectors, UnavailableLbas = unavailable };
     }
 
-    public static void Save(DiskImage image, string path)
+    /// <param name="missingLbas">Sektory, které se nepodařilo přečíst; .IMD je uloží jako nečitelné místo nul (ostatní formáty ignorují).</param>
+    public static void Save(DiskImage image, string path, ISet<long>? missingLbas = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         byte[] data = ext switch
@@ -150,7 +175,8 @@ public static class ImageFile
             ".st" or ".img" or ".ima" or ".vfd" or ".adf" or ".d81" or ".dsk" or ".flp" => StFormat.Save(image),
             ".msa" => MsaFormat.Save(image),
             ".dim" => DimFormat.Save(image),
-            _ => throw new NotSupportedException(Tr.F("Ukládat umím do .ST, .MSA, .DIM, .IMG (.IMA, .VFD), .ADF a .D81 (ne „{0}“).", ext)),
+            ".imd" => ImdFormat.Save(image, missingLbas),
+            _ => throw new NotSupportedException(Tr.F("Ukládat umím do .ST, .MSA, .DIM, .IMD, .IMG (.IMA, .VFD), .ADF a .D81 (ne „{0}“).", ext)),
         };
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);

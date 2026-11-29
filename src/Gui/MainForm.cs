@@ -714,7 +714,7 @@ internal sealed class MainForm : Form, IJobHost
             FileName = Tr.T("disketa") + (batch ? "-001" : ""),
             AddExtension = true,
             DefaultExt = "st",
-            FilterIndex = !gw && _saveFilterIndex > 4 ? 1 : _saveFilterIndex,
+            FilterIndex = !gw && _saveFilterIndex > 5 ? 1 : _saveFilterIndex,
             InitialDirectory = InitialFolder(),
             OverwritePrompt = !batch,
         };
@@ -1057,7 +1057,7 @@ internal sealed class MainForm : Form, IJobHost
         if (save.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            ImageFile.Save(loaded.Image, save.FileName);
+            ImageFile.Save(loaded.Image, save.FileName, loaded.UnavailableLbas);
             Log(Tr.F("Převedeno: {0} ({1}) → {2}, {3:N0} B", Path.GetFileName(src), ImageFile.Describe(loaded.Kind),
                      Path.GetFileName(save.FileName), new FileInfo(save.FileName).Length), LogKind.Ok);
             foreach (var w in loaded.Warnings) Log(w, LogKind.Warn);
@@ -1142,6 +1142,7 @@ internal sealed class MainForm : Form, IJobHost
             Tr.T("Zálohy:") + " " + _settings.BackupFolder + "\n" +
             Tr.T("Jazyky:") + " " + Tr.LangFolder + "\n\n" +
             Tr.T("Licence: GNU GPL v3 — svobodný software, zdrojové kódy jsou volně k dispozici.") + "\n\n" +
+            Tr.T("Formát obrazů ImageDisk (.IMD): Dave Dunfield — dunfield.classiccmp.org") + "\n\n" +
             Tr.T("Stránka projektu:") + " " + Program.ProjectUrl + "\n" +
             Tr.T("Podpořit vývoj:") + " " + Program.DonateUrl,
             Tr.T("O programu"), MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1592,11 +1593,11 @@ internal sealed class MainForm : Form, IJobHost
 internal static class ImageFilters
 {
     public static string Open(bool withFlux) =>
-        Tr.T("Obrazy disket") + (withFlux ? " (*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.dsk;*.d81;*.scp;*.hfe;*.ipf;*.zip)|*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.dsk;*.d81;*.scp;*.hfe;*.ipf;*.zip"
-                                              : " (*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.dsk;*.zip)|*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.dsk;*.zip") +
+        Tr.T("Obrazy disket") + (withFlux ? " (*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.imd;*.dsk;*.d81;*.scp;*.hfe;*.ipf;*.zip)|*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.imd;*.dsk;*.d81;*.scp;*.hfe;*.ipf;*.zip"
+                                              : " (*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.imd;*.dsk;*.zip)|*.st;*.msa;*.dim;*.img;*.ima;*.adf;*.dms;*.imd;*.dsk;*.zip") +
         "|" + Tr.T("Všechny soubory") + " (*.*)|*.*";
 
     public static string Save(bool withFlux) =>
-        "Atari ST (*.st)|*.st|Atari MSA (*.msa)|*.msa|" + Tr.T("PC / obecný obraz") + " (*.img)|*.img|Amiga (*.adf)|*.adf" +
+        "Atari ST (*.st)|*.st|Atari MSA (*.msa)|*.msa|" + Tr.T("PC / obecný obraz") + " (*.img)|*.img|Amiga (*.adf)|*.adf|ImageDisk (*.imd)|*.imd" +
         (withFlux ? "|" + Tr.T("Magnetický tok SuperCard Pro") + " (*.scp)|*.scp|" + Tr.T("Magnetický tok HxC / Gotek") + " (*.hfe)|*.hfe" : "");
 }
