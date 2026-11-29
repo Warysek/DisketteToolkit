@@ -51,7 +51,7 @@ internal sealed class MainForm : Form, IJobHost
     private readonly Panel _right = new();
     private readonly FlowLayoutPanel _actions = new();
     private readonly Label _secDisk = new(), _secImages = new(), _secHelp = new();
-    private readonly ActionButton _aRead = new(), _aWrite = new(), _aFormat = new(), _aTest = new(), _aErase = new(), _aSetup = new(), _aBoot = new(), _aBatch = new(), _aDiag = new(), _aRescue = new(), _aQuick = new(), _iGotek = new();
+    private readonly ActionButton _aRead = new(), _aWrite = new(), _aVerify = new(), _aFormat = new(), _aTest = new(), _aErase = new(), _aSetup = new(), _aBoot = new(), _aBatch = new(), _aDiag = new(), _aRescue = new(), _aQuick = new(), _iGotek = new();
     private readonly ActionButton _iOpen = new(), _iCheck = new(), _iConvert = new(), _iNew = new(), _iFolder = new();
     private readonly ActionButton _hFormats = new(), _hAbout = new(), _hReport = new(), _hDonate = new();
     private readonly ToolTip _tips = new();
@@ -262,6 +262,7 @@ internal sealed class MainForm : Form, IJobHost
         Add(_aBatch, "⇊", (_, _) => DoRead(batch: true), minor);
         Add(_aRescue, "⛑", (_, _) => DoRescue(), minor);
         Add(_aWrite, "⭱", (_, _) => DoWrite(null), main);
+        Add(_aVerify, "≟", (_, _) => DoVerify(), minor);
         Add(_aFormat, "▦", (_, _) => DoFormat(), main);
         Add(_aTest, "◎", (_, _) => DoTest(), main);
         Add(_aBoot, "⏻", (_, _) => DoBoot(), minor);
@@ -421,6 +422,7 @@ internal sealed class MainForm : Form, IJobHost
         _aBatch.Text = Tr.T("Hromadná záloha…");
         _aRescue.Text = Tr.T("Záchrana vadné diskety…");
         _aWrite.Text = Tr.T("Zapsat obraz na disketu");
+        _aVerify.Text = Tr.T("Ověřit disketu proti obrazu…");
         _aFormat.Text = Tr.T("Formátovat…");
         _aTest.Text = Tr.T("Test povrchu a kontrola");
         _aErase.Text = Tr.T("Magneticky smazat");
@@ -659,6 +661,7 @@ internal sealed class MainForm : Form, IJobHost
         Set(_aBatch, Op(OperationAdvisor.Read), Tr.T("víc disket, soubory se očíslují"));
         Set(_aRescue, Op(OperationAdvisor.Read), Tr.T("znovu čte vadná místa"));
         Set(_aWrite, Op(OperationAdvisor.Write), Tr.T("obraz → disketa (jako RawWrite), s kontrolou"));
+        Set(_aVerify, Op(OperationAdvisor.Read), Tr.T("jen čte, na disketu nic nezapíše"));
         Set(_aFormat, Op(OperationAdvisor.Format), Tr.T("Atari, PC, MSX, Mac, Amiga…"));
         var surface = Op(OperationAdvisor.Surface);
         Set(_aTest, surface, Tr.T("mapa sektorů, kontrola FAT, oprava"));
@@ -767,6 +770,19 @@ internal sealed class MainForm : Form, IJobHost
         string p = path;
         bool format = w.FormatFirst, verify = w.Verify;
         RunJob(j => j.WriteImage(d, p, format, verify));
+    }
+
+    private void DoVerify()
+    {
+        if (!CheckReady(_aVerify)) return;
+        var d = Selected!;
+        using var open = new OpenFileDialog { Title = Tr.T("Obraz, proti kterému ověřit disketu"), Filter = ImageFilters.Open(false), InitialDirectory = InitialFolder() };
+        if (open.ShowDialog(this) != DialogResult.OK) return;
+        string path = open.FileName;
+        Remember(path);
+        if (ZipImages.IsZip(path) && (path = Unzip(path, out _)) == null) return;
+        string image = path;
+        RunJob(j => j.VerifyDiskAgainstImage(d, image));
     }
 
     private void DoFormat()
@@ -1321,6 +1337,14 @@ internal sealed class MainForm : Form, IJobHost
         _pText = text;
     }
 
+    public void ShowComparison(ImageComparison comparison, DiskImage firstImage)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { BeginInvoke(new Action(() => ShowComparison(comparison, firstImage))); return; }
+        using var dialog = new ComparisonDialog(comparison, firstImage);
+        dialog.ShowDialog(this);
+    }
+
     private RpmGaugeForm? _gauge;
 
     public void ShowHistogram(string scpPath, int cyl, int head)
@@ -1594,6 +1618,28 @@ internal sealed class MainForm : Form, IJobHost
                     w.AddFile("HRA.PRG", new byte[64000], null, 0x22);
                     ImageFile.Save(img, f);
                     BeginInvoke(new Action(() => { using var v = new SectorViewDialog(ImageFile.Load(f).Image!, "sektory.st", "HRA.PRG"); v.ShowDialog(this); }));
+                    break;
+                }
+            case "compare":
+                {
+                    // two copies of a disk where one file's data differs in the second copy
+                    var first = FormatProfiles.Find("atari")!.Build!("HRY");
+                    var firstWriter = new Fat12Writer(first.Data);
+                    firstWriter.AddFile("AUTO\\START.PRG", new byte[12000]);
+                    firstWriter.AddFile("README.TXT", System.Text.Encoding.ASCII.GetBytes("Demo disk with a readable text file."));
+                    firstWriter.AddFile("HRA.PRG", new byte[64000]);
+                    var second = new DiskImage(first.Geometry, (byte[])first.Data.Clone());
+                    var secondOwners = SectorOwnerMap.Build(second);
+                    foreach (long lba in secondOwners.SectorsOf("HRA.PRG").Skip(3).Take(2).Concat(secondOwners.SectorsOf("README.TXT").Take(1)))
+                    {
+                        second.Data[lba * 512 + 100] ^= 0xFF;
+                    }
+                    BeginInvoke(new Action(() =>
+                    {
+                        var comparison = ImageComparison.Compare("hry.st", first, null, "hry-kopie.st", second, null);
+                        using var dialog = new ComparisonDialog(comparison, first);
+                        dialog.ShowDialog(this);
+                    }));
                     break;
                 }
             case "gotek": BeginInvoke(new Action(() => { using var g = new GotekDialog(tmp); g.ShowDialog(this); })); break;

@@ -2203,6 +2203,138 @@ internal static class Tests
         Eq(SectorKind.Unclaimed, owners.KindOf(vol.ClusterSectors(301).First()), "využitý cluster bez souboru");
     }
 
+    // ------------------------------------------------------------------ compare, verify against image, wrong format
+
+    /// <summary>A PC image with two files: ONE.BIN (3000 B) and TWO.BIN (2000 B).</summary>
+    private static DiskImage ImageWithTwoFiles()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "COMPARE", new Random(41));
+        var writer = new Fat12Writer(img.Data);
+        writer.AddFile("ONE.BIN", Bytes(3000, 1));
+        writer.AddFile("TWO.BIN", Bytes(2000, 2));
+        return img;
+    }
+
+    private static void T_Compare_IdenticalImages()
+    {
+        var a = ImageWithTwoFiles();
+        var b = new DiskImage(a.Geometry, (byte[])a.Data.Clone());
+        var result = ImageComparison.Compare("a.st", a, null, "b.st", b, null);
+        Assert(result.IsIdentical, "shodné obrazy");
+        Eq(0, result.Differences.Count, "žádný rozdíl");
+        Eq(DiskGeometry.Dd720.TotalSectors, result.ComparedSectors, "porovnané sektory");
+        Assert(result.SummaryLines()[0].Contains("shodné"), result.SummaryLines()[0]);
+    }
+
+    private static void T_Compare_DifferingFileSectorNamesOwner()
+    {
+        var a = ImageWithTwoFiles();
+        var b = new DiskImage(a.Geometry, (byte[])a.Data.Clone());
+        long changed = SectorOwnerMap.Build(a).SectorsOf("TWO.BIN")[1];
+        b.Data[changed * 512 + 7] ^= 0x55;
+        var result = ImageComparison.Compare("a.st", a, null, "b.st", b, null);
+        Assert(!result.IsIdentical, "rozdíl se najde");
+        Eq(1, result.Differences.Count, "jeden sektor");
+        var difference = result.Differences[0];
+        Eq(changed, difference.FirstLba, "LBA");
+        Eq(SectorDifferenceKind.Differs, difference.Kind, "jiná data");
+        Eq<string?>("TWO.BIN", difference.FirstOwner, "vlastník v A");
+        Eq<string?>("TWO.BIN", difference.SecondOwner, "vlastník v B");
+        Eq(DiskGeometry.Dd720.Chs(changed).sector + 1, difference.Sector, "číslo sektoru od 1");
+        Eq("TWO.BIN", string.Join(",", result.AffectedFiles), "dotčené soubory");
+    }
+
+    private static void T_Compare_DifferentGeometriesUsesCommonRange()
+    {
+        var a = RandomImage(DiskGeometry.Dd720, 42);
+        var b = new DiskImage(DiskGeometry.Ss360);
+        for (int track = 0; track < 80; track++)
+        {
+            Buffer.BlockCopy(a.Data, (int)a.Geometry.Offset(track, 0), b.Data, (int)b.Geometry.Offset(track, 0), 9 * 512);
+        }
+        var same = ImageComparison.Compare("a.st", a, null, "b.st", b, null);
+        Assert(same.GeometriesDiffer && !same.IsIdentical, "formáty se liší");
+        Eq(0, same.Differences.Count, "společná část je shodná");
+        Eq("80x1x9", same.CommonRange!.Short, "společný rozsah");
+        Eq(DiskGeometry.Ss360.TotalSectors, same.ComparedSectors, "porovnané sektory");
+
+        b.Data[b.Geometry.Offset(5, 0, 3) + 10] ^= 0xFF;
+        var differs = ImageComparison.Compare("a.st", a, null, "b.st", b, null);
+        Eq(1, differs.Differences.Count, "jeden rozdíl");
+        var difference = differs.Differences[0];
+        Eq((5, 0, 4), (difference.Track, difference.Side, difference.Sector), "stopa, strana, sektor");
+        Eq(a.Geometry.Lba(5, 0, 3), difference.FirstLba, "LBA v A");
+        Eq(b.Geometry.Lba(5, 0, 3), difference.SecondLba, "LBA v B");
+        Assert(difference.FirstLba != difference.SecondLba, "LBA se v obou geometriích liší");
+    }
+
+    private static void T_Compare_ImdUnavailableSectorsAreNotDifferences()
+    {
+        var a = RandomImage(DiskGeometry.Dd720, 43);
+        string path = Path.Combine(Path.GetTempPath(), "dtk-compare-" + Guid.NewGuid().ToString("N") + ".imd");
+        try
+        {
+            ImageFile.Save(a, path, new HashSet<long> { 5, 100 });
+            var loaded = ImageFile.Load(path);
+            var plain = new LoadedImage { Kind = ImageKind.St, Image = a };
+            var result = ImageComparison.Compare("a.st", plain, "b.imd", loaded);
+            Eq(2, result.Differences.Count, "dva nedostupné sektory");
+            Assert(result.Differences.All(d => d.Kind == SectorDifferenceKind.MissingInSecond), "chybí v druhém");
+            Eq("5,100", string.Join(",", result.Differences.Select(d => d.FirstLba)), "které sektory");
+            Assert(result.KindText(SectorDifferenceKind.MissingInSecond).Contains("b.imd"), result.KindText(SectorDifferenceKind.MissingInSecond));
+            // the other way round the first side is the one without data
+            var reverse = ImageComparison.Compare("b.imd", loaded, "a.st", plain);
+            Assert(reverse.Differences.All(d => d.Kind == SectorDifferenceKind.MissingInFirst), "chybí v prvním");
+            // two images that both lack the same sectors are identical
+            var same = ImageComparison.Compare("b.imd", loaded, "c.imd", ImageFile.Load(path));
+            Eq(0, same.Differences.Count, "chybí v obou = shoda");
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static void T_Verify_ClassifiesSectorsAndLeavesDiskUntouched()
+    {
+        var image = RandomImage(DiskGeometry.Dd720, 44);
+        var dev = new MemoryDevice(image);
+        long noDataInImage = DiskGeometry.Dd720.Lba(3, 0, 1);
+        long unreadable = DiskGeometry.Dd720.Lba(10, 1, 4);
+        long differs = DiskGeometry.Dd720.Lba(20, 0, 2);
+        dev.UnreadableSectors.Add(unreadable);
+        dev.Disk[differs * 512 + 3] ^= 0xFF;
+        var before = (byte[])dev.Disk.Clone();
+
+        var result = DiskOperations.VerifyAgainstImage(dev, image, new HashSet<long> { noDataInImage }, "hra.imd");
+        Assert(result.SecondIsDisk, "druhá strana je disketa");
+        Eq(3, result.Differences.Count, "tři sektory");
+        Eq(SectorDifferenceKind.MissingInFirst, result.Differences.Single(d => d.FirstLba == noDataInImage).Kind, "obraz nemá data");
+        Eq(SectorDifferenceKind.MissingInSecond, result.Differences.Single(d => d.FirstLba == unreadable).Kind, "disketa nejde přečíst");
+        Eq(SectorDifferenceKind.Differs, result.Differences.Single(d => d.FirstLba == differs).Kind, "jiná data");
+        Assert(dev.Disk.SequenceEqual(before), "disketa se nezměnila");
+        Assert(!dev.Locked, "bez výhradního zámku");
+
+        var clean = DiskOperations.VerifyAgainstImage(new MemoryDevice(image), image, null, "hra.st");
+        Assert(clean.IsIdentical, "shodná disketa");
+    }
+
+    private static void T_FormatMismatch_TenSectorBootSectorReadAsNine()
+    {
+        var ten = DiskFormatter.CreateBlank(new DiskGeometry(80, 2, 10), FormatStyle.Atari, null, new Random(1));
+        var bootSector = new BootSector(ten.Data);
+        var warning = FormatMismatch.Check(bootSector, DiskGeometry.Dd720);
+        Assert(warning != null && warning.Contains("10 sektorů") && warning.Contains("800 KB") && warning.Contains("ztratila"), warning ?? "bez varování");
+        Eq<string?>(null, FormatMismatch.Check(bootSector, new DiskGeometry(80, 2, 10)), "správný formát bez varování");
+
+        var doubleSided = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, null, new Random(2));
+        var singleSidedRead = FormatMismatch.Check(new BootSector(doubleSided.Data), DiskGeometry.Ss360);
+        Assert(singleSidedRead != null && singleSidedRead.Contains("dvě strany"), singleSidedRead ?? "bez varování");
+
+        var extra = DiskFormatter.CreateBlank(new DiskGeometry(82, 2, 9), FormatStyle.Atari, null, new Random(3));
+        var extraTracks = FormatMismatch.Check(new BootSector(extra.Data), DiskGeometry.Dd720);
+        Assert(extraTracks != null && extraTracks.Contains("82 stop"), extraTracks ?? "bez varování");
+
+        Eq<string?>(null, FormatMismatch.Check(new BootSector(new byte[512]), DiskGeometry.Dd720), "boot sektor bez BPB nic netvrdí");
+    }
+
     private static void T_ImageSearch_TextHexAndStrings()
     {
         var img = new DiskImage(DiskGeometry.Dd720);

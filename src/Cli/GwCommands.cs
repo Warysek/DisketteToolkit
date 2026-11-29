@@ -62,6 +62,7 @@ internal static class GwCommands
         var fmt = ChooseFormat(gw, profileId);
         var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
         ShowRead(r);
+        if (FormatMismatch.Check(r.Image.BootSector, r.Image.Geometry) is { } mismatch) Ui.Warn(mismatch);
         ImageFile.Save(r.Image, output, r.Map.UnreadableLbas());
         Ui.Ok($"Uloženo: {output} ({fmt})");
         return r.Map.Problems.Any() ? 4 : 0;

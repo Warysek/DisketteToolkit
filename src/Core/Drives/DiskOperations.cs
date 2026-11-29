@@ -66,19 +66,16 @@ public static class DiskOperations
         }
         sides = Math.Min(sides, media.Sides);
 
-        if (bs != null && bs.BpbLooksValid)
-        {
-            if (bs.SectorsPerTrack != media.SectorsPerTrack)
-                result.Warnings.Add(Tr.F("Boot sektor udává {0} sektorů na stopu, mechanika čte {1}. Disketa má nestandardní formát a obraz bude neúplný — takovou disketu přečte jen interní mechanika s fdrawcmd.sys nebo Greaseweazle.", bs.SectorsPerTrack, media.SectorsPerTrack));
-            else if (bs.TotalSectors > media.Tracks * sides * media.SectorsPerTrack)
-                result.Warnings.Add(Tr.F("Boot sektor udává {0} sektorů, ale mechanika přečte jen {1} stop. Disketa má stopy navíc (81+) a ty v obrazu chybět budou.", bs.TotalSectors, media.Tracks));
-        }
-        else if (bs != null)
+        if (bs != null && !bs.BpbLooksValid)
         {
             result.Notes.Add(Tr.T("Boot sektor nemá platný souborový systém (vlastní zavaděč hry/dema, nebo ochrana). Čtu celou disketu."));
         }
 
         var g = new DiskGeometry(media.Tracks, sides, media.SectorsPerTrack, media.BytesPerSector);
+        if (bs != null && FormatMismatch.Check(bs, g) is { } mismatch)
+        {
+            result.Warnings.Add(mismatch);
+        }
         var img = new DiskImage(g);
         int total = g.TrackCount, done = 0;
 
@@ -246,6 +243,46 @@ public static class DiskOperations
                     break;
                 }
         }
+    }
+
+    // ------------------------------------------------------------------ ověření proti obrazu
+
+    /// <summary>
+    /// Reads the disk (read-only, no exclusive lock) over the image's geometry and compares it sector by sector
+    /// with the image: same, different, unreadable on the disk, or the image has no data there (.imd).
+    /// </summary>
+    /// <param name="unavailable">Sectors the image has no data for (.imd "unavailable"); null = none.</param>
+    public static ImageComparison VerifyAgainstImage(ISectorDevice dev, DiskImage image, ISet<long>? unavailable, string imageName,
+                                                     ProgressHandler? progress = null, CancellationToken ct = default)
+    {
+        var g = image.Geometry;
+        dev.RefreshMedia();
+        var media = RequireMedia(dev);
+        if (media.SectorsPerTrack != g.SectorsPerTrack || media.BytesPerSector != g.BytesPerSector)
+            throw new OperationException(Tr.F("Obraz má {0} sektorů na stopu, vložená disketa {1} — takhle je porovnat nejde.", g.SectorsPerTrack, media.SectorsPerTrack));
+        if (media.Sides < g.Sides || media.Tracks < g.Tracks)
+            throw new OperationException(Tr.F("Disketa ({0}) je menší než obraz ({1}).", media, g));
+
+        var onDisk = new DiskImage(g);
+        var result = new OperationResult();
+        int total = g.TrackCount, done = 0;
+        TrackActivity.Begin(g, Tr.T("Ověření diskety proti obrazu"));
+        try
+        {
+            for (int t = 0; t < g.Tracks; t++)
+                for (int s = 0; s < g.Sides; s++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Invoke(done, total, Tr.F("Kontroluji stopu {0}, stranu {1}", t, s));
+                    TrackActivity.Head(t, s, TrackPhase.Verifying);
+                    onDisk.WriteTrack(t, s, ReadTrack(dev, media, t, s, result));
+                    TrackActivity.Track(t, s, CellState.Verified);
+                    done++;
+                }
+        }
+        finally { TrackActivity.End(); }
+        progress?.Invoke(total, total, Tr.T("Hotovo"));
+        return ImageComparison.Compare(imageName, image, unavailable, Tr.T("disketa"), onDisk, BadSector.ToLbas(result.BadSectors, g), secondIsDisk: true);
     }
 
     // ------------------------------------------------------------------ formát

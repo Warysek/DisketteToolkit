@@ -52,7 +52,8 @@ internal sealed class SectorViewDialog : DialogBase
     private bool _stringsFilled;
 
     /// <param name="highlightedPath">File to light up in the map (null = none), e.g. the one selected in the image window.</param>
-    public SectorViewDialog(DiskImage image, string imageName, string? highlightedPath)
+    /// <param name="startLba">Sector to show first (null = the first sector of the highlighted file, else sector 0).</param>
+    public SectorViewDialog(DiskImage image, string imageName, string? highlightedPath, long? startLba = null)
         : base(Tr.F("Sektory — {0}", imageName), new Size(900, 790))
     {
         _image = image;
@@ -108,6 +109,11 @@ internal sealed class SectorViewDialog : DialogBase
             {
                 _lba = _owners.SectorsOf(highlightedPath)[0];
             }
+        }
+
+        if (startLba is { } start && start >= 0 && start < geometry.TotalSectors)
+        {
+            _lba = start;
         }
 
         AddButton(Tr.T("Zavřít"), DialogResult.Cancel);

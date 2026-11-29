@@ -199,6 +199,9 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
             using var viewer = new SectorViewDialog(_img!, Path.GetFileName(_path), selectedPath);
             viewer.ShowDialog(this);
         };
+        var compare = AddButton(Tr.T("Porovnat s…"), DialogResult.None);
+        compare.Enabled = loaded.Image != null;
+        compare.Click += (_, _) => CompareWithAnotherImage(folder);
         if (_fat)
         {
             var rescue = AddButton(Tr.T("Zachránit soubory…"), DialogResult.None);
@@ -351,6 +354,30 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
         catch (Exception e) when (e is OperationException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             SetStatus(e.Message + " " + Tr.T("Obraz zůstal beze změny."), Theme.Danger);
+        }
+    }
+
+    // ------------------------------------------------------------------ porovnání
+
+    private void CompareWithAnotherImage(string folder)
+    {
+        using var open = new OpenFileDialog { Title = Tr.T("Obraz, se kterým porovnat"), Filter = ImageFilters.Open(false), InitialDirectory = folder };
+        if (open.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+        try
+        {
+            var other = ImageFile.Load(open.FileName);
+            // the first side is the image as shown in this window (it may have been edited since it was loaded)
+            var first = new LoadedImage { Kind = _loaded.Kind, Image = _img, UnavailableLbas = _loaded.UnavailableLbas };
+            var comparison = ImageComparison.Compare(Path.GetFileName(_path), first, Path.GetFileName(open.FileName), other);
+            using var result = new ComparisonDialog(comparison, _img!);
+            result.ShowDialog(this);
+        }
+        catch (Exception e) when (e is OperationException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
