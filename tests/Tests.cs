@@ -2126,6 +2126,107 @@ internal static class Tests
         catch (OperationException e) { Assert(e.Message.Contains("místa"), e.Message); }
     }
 
+    private static void T_SectorOwners_BootFatRootFileFree()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "OWNERS", new Random(31));
+        var w = new Fat12Writer(img.Data);
+        w.AddFile("SUB\\DATA.BIN", Bytes(3000, 5));   // 3000 B = 3 sectors, 2 clusters of 2 sectors
+        w.AddFile("HIDDEN.TXT", Bytes(100, 6), null, 0x22);
+        var vol = Fat12Volume.TryOpen(img.Data, out _)!;
+        var owners = SectorOwnerMap.Build(img);
+        Assert(owners.HasFileSystem, "FAT je poznaný");
+        var bs = vol.BootSector;
+        Eq(SectorKind.Boot, owners.KindOf(0), "boot");
+        Eq(SectorKind.Fat, owners.KindOf(bs.ReservedSectors), "FAT");
+        Eq(SectorKind.RootDirectory, owners.KindOf(vol.DataStartLba - 1), "kořenový adresář");
+        long dataStart = vol.DataStartLba;
+        var dataSectors = owners.SectorsOf("SUB\\DATA.BIN");
+        Eq(vol.Chain(vol.ListAll().Single(e => e.Name == "DATA.BIN").FirstCluster, 3000).Count * vol.ClusterSize / 512, dataSectors.Count, "sektory souboru");
+        Eq(SectorKind.File, owners.KindOf(dataSectors[0]), "soubor");
+        Eq("SUB\\DATA.BIN", owners.PathOf(dataSectors[0]), "cesta souboru");
+        Eq(SectorKind.Directory, owners.KindOf(owners.SectorsOf("SUB")[0]), "složka");
+        long lastCluster = dataStart + (vol.ClusterCount - 1) * (vol.ClusterSize / 512);
+        Eq(SectorKind.Free, owners.KindOf(lastCluster), "volné");
+        Eq<string?>(null, owners.PathOf(lastCluster), "volné nemá vlastníka");
+        Assert(vol.ListAll().Single(e => e.Name == "HIDDEN.TXT").IsHidden, "skrytý soubor");
+
+        // image without a file system: no owners
+        var raw = new DiskImage(DiskGeometry.Dd720);
+        var rawOwners = SectorOwnerMap.Build(raw);
+        Assert(!rawOwners.HasFileSystem && rawOwners.KindOf(100) == SectorKind.Unknown, "bez souborového systému");
+    }
+
+    private static void T_SectorOwners_NextSectorFollowsChain()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "CHAIN", new Random(32));
+        var w = new Fat12Writer(img.Data);
+        w.AddFile("A.BIN", Bytes(3000, 1));
+        w.AddFile("B.BIN", Bytes(3000, 2));
+        w.Delete("A.BIN");
+        w.AddFile("C.BIN", Bytes(6000, 3));   // reuses the hole of A, then continues after B: a fragmented chain
+        var owners = SectorOwnerMap.Build(img);
+        var sectors = owners.SectorsOf("C.BIN");
+        Eq(12, sectors.Count, "C.BIN má 12 sektorů");
+        Assert(sectors.Zip(sectors.Skip(1), (a, b) => b != a + 1).Any(x => x), "řetězec je roztříštěný");
+        for (int i = 0; i + 1 < sectors.Count; i++)
+        {
+            Eq(sectors[i + 1], owners.NextSectorOfFile(sectors[i]), "další sektor souboru " + i);
+        }
+        Eq(-1L, owners.NextSectorOfFile(sectors[sectors.Count - 1]), "poslední sektor nemá další");
+        Eq(-1L, owners.NextSectorOfFile(0), "boot nemá další sektor souboru");
+    }
+
+    private static void T_SectorOwners_BadAndCrossLinked()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "CROSS", new Random(33));
+        var w = new Fat12Writer(img.Data);
+        w.AddFile("ONE.BIN", Bytes(2000, 1));
+        w.AddFile("TWO.BIN", Bytes(2000, 2));
+        var vol = Fat12Volume.TryOpen(img.Data, out _)!;
+        var all = vol.ListAll();
+        int oneFirst = all.Single(e => e.Name == "ONE.BIN").FirstCluster;
+        int twoFirst = all.Single(e => e.Name == "TWO.BIN").FirstCluster;
+        int fatOffset = vol.BootSector.ReservedSectors * 512;
+        // TWO now continues into the second cluster of ONE
+        int oneSecond = vol.NextCluster(oneFirst);
+        FatTable.Set(img.Data, fatOffset, twoFirst, oneSecond);
+        // a lonely cluster far away is marked bad, another is used with no file
+        FatTable.Set(img.Data, fatOffset, 300, FatTable.BadCluster);
+        FatTable.Set(img.Data, fatOffset, 301, FatTable.EndOfChain);
+
+        var owners = SectorOwnerMap.Build(img);
+        long shared = vol.ClusterSectors(oneSecond).First();
+        Eq(SectorKind.CrossLinked, owners.KindOf(shared), "cluster dvou souborů");
+        Assert(owners.PathOf(shared)!.Contains("ONE.BIN") && owners.PathOf(shared)!.Contains("TWO.BIN"), "oba soubory: " + owners.PathOf(shared));
+        Eq(SectorKind.File, owners.KindOf(vol.ClusterSectors(oneFirst).First()), "první cluster ONE je jen jeho");
+        Eq(SectorKind.Bad, owners.KindOf(vol.ClusterSectors(300).First()), "vadný cluster");
+        Eq(SectorKind.Unclaimed, owners.KindOf(vol.ClusterSectors(301).First()), "využitý cluster bez souboru");
+    }
+
+    private static void T_ImageSearch_TextHexAndStrings()
+    {
+        var img = new DiskImage(DiskGeometry.Dd720);
+        var text = System.Text.Encoding.ASCII.GetBytes("Hello Disk");
+        // the text starts 4 bytes before the end of sector 5, so it spans a sector boundary
+        long at = 6 * 512 - 4;
+        Buffer.BlockCopy(text, 0, img.Data, (int)at, text.Length);
+        img.Data[100] = 0x4E; img.Data[101] = 0x71; img.Data[102] = 0x4E; img.Data[103] = 0x75;
+
+        Eq(at, ImageSearch.Find(img.Data, ImageSearch.TextPattern("hello DISK")!, 0, ignoreCase: true), "text bez ohledu na velikost písmen");
+        Eq(-1L, ImageSearch.Find(img.Data, ImageSearch.TextPattern("hello DISK")!, 0, ignoreCase: false), "přesná velikost písmen");
+        Eq(-1L, ImageSearch.Find(img.Data, ImageSearch.TextPattern("Hello")!, at + 1, ignoreCase: true), "po posledním výskytu nic");
+        Eq(100L, ImageSearch.Find(img.Data, ImageSearch.HexPattern("4E 71 4e75")!, 0, ignoreCase: false), "hex bajty");
+        Eq(102L, ImageSearch.Find(img.Data, ImageSearch.HexPattern("0x4E,0x75")!, 101, ignoreCase: false), "hex od pozice");
+        Assert(ImageSearch.HexPattern("4E 7") == null && ImageSearch.HexPattern("ZZ") == null && ImageSearch.HexPattern("") == null, "špatný hex");
+        Assert(ImageSearch.TextPattern("") == null && ImageSearch.TextPattern("č") == null, "špatný text");
+
+        var strings = ImageSearch.ReadableStrings(img.Data, 6);
+        Eq(1, strings.Count, "jediný řetězec");
+        Eq("Hello Disk", strings[0].Text, "text řetězce");
+        Eq(at, strings[0].Offset, "pozice řetězce");
+        Eq(0, ImageSearch.ReadableStrings(new byte[] { 65, 66, 67, 0, 68, 69, 70, 71 }, 6).Count, "krátké řetězce se nehlásí");
+    }
+
     private static void T_Boot_FreeDos()
     {
         Environment.SetEnvironmentVariable("AFLOPPY_FREEDOS", Path_("fdcache"));

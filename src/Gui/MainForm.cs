@@ -1583,6 +1583,19 @@ internal sealed class MainForm : Form, IJobHost
                     BeginInvoke(new Action(() => DoOpenImage(f)));
                     break;
                 }
+            case "sectorview":
+                {
+                    // a small image with a hidden file, opened straight in the sector viewer with that file highlighted
+                    string f = Path.Combine(tmp, "sektory.st");
+                    var img = FormatProfiles.Find("atari")!.Build!("HRY");
+                    var w = new Fat12Writer(img.Data);
+                    w.AddFile("AUTO\\START.PRG", new byte[12000]);
+                    w.AddFile("README.TXT", System.Text.Encoding.ASCII.GetBytes("Demo disk with a readable text file."));
+                    w.AddFile("HRA.PRG", new byte[64000], null, 0x22);
+                    ImageFile.Save(img, f);
+                    BeginInvoke(new Action(() => { using var v = new SectorViewDialog(ImageFile.Load(f).Image!, "sektory.st", "HRA.PRG"); v.ShowDialog(this); }));
+                    break;
+                }
             case "gotek": BeginInvoke(new Action(() => { using var g = new GotekDialog(tmp); g.ShowDialog(this); })); break;
             case "zippick": BeginInvoke(new Action(() => { using var z = new ZipPickDialog("hry.zip", new[] { "Disk 1.st", "Disk 2.st", "Bonus/Disk 3.msa" }); z.ShowDialog(this); })); break;
         }
