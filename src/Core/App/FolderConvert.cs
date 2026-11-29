@@ -45,9 +45,9 @@ public static class FolderConvert
             throw new OperationException(Tr.T("Cílová složka musí být jiná než zdrojová."));
 
         // only an output folder inside the source can hold files the walker would find again
-        bool outputInsideSource = outputFull.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
+        bool outputInsideSource = outputFull.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         var files = FolderCheck.FindImages(root)
-            .Where(f => !outputInsideSource || !Path.GetFullPath(f).StartsWith(outputFull + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            .Where(f => !outputInsideSource || !Path.GetFullPath(f).StartsWith(outputFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToList();
 
         var results = new List<ConvertResult>();
         for (int i = 0; i < files.Count; i++)
@@ -66,7 +66,7 @@ public static class FolderConvert
 
     private static List<ConvertResult> ConvertFile(string file, string root, string output, string extension, CancellationToken cancel)
     {
-        string relative = file.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) ? file.Substring(root.Length + 1) : Path.GetFileName(file);
+        string relative = file.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? file.Substring(root.Length + 1) : Path.GetFileName(file);
         if (!ZipImages.IsZip(file))
         {
             try
@@ -131,7 +131,7 @@ public static class FolderConvert
         parts = parts.Where(p => p.Length > 0).ToArray();
         if (parts.Length == 0) return null;
         string target = Path.GetFullPath(Path.ChangeExtension(Path.Combine(zipFolder, Path.Combine(parts)), extension));
-        return target.StartsWith(output + "\\", StringComparison.OrdinalIgnoreCase) ? target : null;
+        return target.StartsWith(output + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? target : null;
     }
 
     /// <summary>Loads one image and saves it as <paramref name="target"/> (renamed with " (n)" when that file exists).</summary>
