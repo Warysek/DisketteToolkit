@@ -56,6 +56,8 @@ FEATURES = [
     (("Batch backup of many disks", "Hromadná záloha více disket"), Y, Y, Y,
      ("numbered images, a disk that wasn't swapped is detected", "číslované obrazy, nevyměněnou disketu pozná")),
     (("Surface test with sector map", "Test povrchu s mapou sektorů"), Y, Y, Y, ("", "")),
+    (("Verify a disk against an image", "Ověření diskety proti obrazu"), Y, Y, Y,
+     ("read-only, shows which sectors differ", "jen čte, ukáže, které sektory se liší")),
     (("FAT check and safe repair", "Kontrola a bezpečná oprava FAT"), Y, Y, Y,
      ("backup first, only changed sectors are written", "nejdřív záloha, zapisují se jen změněné sektory")),
     (("Repair format (sector shift)", "Opravný formát (posun sektorů)"), N, Y, N,

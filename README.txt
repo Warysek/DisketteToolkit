@@ -1,4 +1,4 @@
-Diskette Toolkit 0.10
+Diskette Toolkit 0.11
 ====================
 
 Read, write, format and test floppy disks and disk images for the Atari ST and many
@@ -80,6 +80,36 @@ Deleted files are listed in grey. "Rescue files..." saves everything readable, i
 deleted files that were not overwritten yet, into a new folder with a _rescue.txt report.
 "Check a folder of images..." checks every image in a folder (subfolders and .zip files too)
 and lists the ones with problems.
+
+ImageDisk (.IMD): open (also inside a .zip), with the comment under "Text in the archive" and
+a warning for sectors that are not normal. Save any image, backup or rescue as .imd (choose
+ImageDisk in "Save as type"); unreadable sectors are stored as "unavailable", not as zeros.
+Write image to disk also takes .imd (a PC controller cannot write data errors, so such sectors
+are written as normal ones; the log says so). The IMD format is by Dave Dunfield, the author of
+ImageDisk - dunfield.classiccmp.org - thank you. The code in this program is our own.
+
+Look inside a disk ("Sectors..." button in the Open image... window; not for .scp): a hex and
+text viewer with search over the whole image including free space, "Next sector of the file",
+a sector map (hover = which file owns the sector, selected file in yellow) and the readable text
+in the image. Hidden and system files are marked in the Note column.
+
+Compare and check: "Compare with..." lists the sectors that differ between two images and the
+files they belong to (command line: dtk compare a b). "Verify disk against image..." (below
+Write image to disk) reads the disk and compares it with an image; it writes nothing. When the
+boot sector disagrees with the format being read (e.g. an Atari 10-sector disk read as 9
+sectors) the program names the likely right format and warns that data would be lost.
+
+Atari helpers: Settings -> Emulators takes the paths to Hatari (Atari ST) and WinUAE (Amiga);
+then "Run in emulator" in the image window starts the image in drive A:. "Convert a folder of
+images..." converts all images in a folder (subfolders and .zip too) to .st, .msa, .dim or .imd
+and never overwrites (command line: dtk convert-folder). "Restore in image..." brings back a
+deleted file in a FAT image (you give the lost first letter; the clusters must still be free;
+a copy of the image is made first). A tip about write-protecting a valuable disk appears in the
+log once per run.
+
+Not verified on real hardware yet: writing .imd to a disk, "Verify disk against image...", the
+wrong-format warning on a real disk. "Run in emulator" was tested only up to the arguments given
+to Hatari / WinUAE.
 
 "Report for forum" button: copies a short plain-text summary to the clipboard - program and
 Windows version, the drives found (controller type and data rates for an internal drive with
