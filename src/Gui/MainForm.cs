@@ -262,7 +262,7 @@ internal sealed class MainForm : Form, IJobHost
         Add(_aBatch, "⇊", (_, _) => DoRead(batch: true), minor);
         Add(_aRescue, "⛑", (_, _) => DoRescue(), minor);
         Add(_aWrite, "⭱", (_, _) => DoWrite(null), main);
-        Add(_aVerify, "≟", (_, _) => DoVerify(), minor);
+        Add(_aVerify, "⇅", (_, _) => DoVerify(), minor);
         Add(_aFormat, "▦", (_, _) => DoFormat(), main);
         Add(_aTest, "◎", (_, _) => DoTest(), main);
         Add(_aBoot, "⏻", (_, _) => DoBoot(), minor);
@@ -423,7 +423,7 @@ internal sealed class MainForm : Form, IJobHost
         _aBatch.Text = Tr.T("Hromadná záloha…");
         _aRescue.Text = Tr.T("Záchrana vadné diskety…");
         _aWrite.Text = Tr.T("Zapsat obraz na disketu");
-        _aVerify.Text = Tr.T("Ověřit disketu proti obrazu…");
+        _aVerify.Text = Tr.T("Ověřit proti obrazu…");
         _aFormat.Text = Tr.T("Formátovat…");
         _aTest.Text = Tr.T("Test povrchu a kontrola");
         _aErase.Text = Tr.T("Magneticky smazat");

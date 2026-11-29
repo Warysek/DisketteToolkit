@@ -9,10 +9,13 @@ namespace AtariFloppy.Gui.Dialogs;
 internal class DialogBase : Form
 {
     protected readonly Panel Body = new() { Dock = DockStyle.Fill, Padding = new Padding(18, 16, 18, 8) };
+    // Grows to a second row when the buttons do not fit side by side (e.g. the image window), instead of
+    // cutting the second row off; one row keeps the former height of 56 px.
     protected readonly FlowLayoutPanel Buttons = new()
     {
-        Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 56,
-        Padding = new Padding(12, 10, 12, 10), BackColor = Color.FromArgb(0xEE, 0xF0, 0xF3),
+        Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, WrapContents = true,
+        AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(0, 56),
+        Padding = new Padding(12, 10, 12, 4), BackColor = Color.FromArgb(0xEE, 0xF0, 0xF3),
     };
 
     protected DialogBase(string title, Size size)
@@ -43,7 +46,7 @@ internal class DialogBase : Form
         var b = new Button
         {
             Text = text, DialogResult = result, AutoSize = true, MinimumSize = new Size(110, 32),
-            FlatStyle = FlatStyle.Flat, Margin = new Padding(8, 0, 0, 0), Padding = new Padding(10, 0, 10, 0), Cursor = Cursors.Hand,
+            FlatStyle = FlatStyle.Flat, Margin = new Padding(8, 0, 0, 6), Padding = new Padding(10, 0, 10, 0), Cursor = Cursors.Hand,
         };
         if (primary || danger)
         {

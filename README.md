@@ -28,7 +28,7 @@ See also: [Privacy](#privacy) · [Code signing policy](#code-signing-policy)
   (also free space), *Next sector of the file*, a sector map where hovering shows which file owns a sector, and the
   readable text in the image. Hidden and system files are marked in the *Note* column
 - **Compare and check**: *Compare with…* lists the sectors that differ between two images and the files they belong
-  to; *Verify disk against image…* reads a disk and compares it with an image, writing nothing; a warning names the
+  to; *Verify against image…* reads a disk and compares it with an image, writing nothing; a warning names the
   likely right format when the boot sector does not match what is being read (for example an Atari 10-sector disk)
 - **Atari helpers**: *Run in emulator* starts an image in Hatari or WinUAE (set the paths in *Settings → Emulators*);
   *Convert a folder of images…* converts a whole folder, also `.zip` archives, to `.st`, `.msa`, `.dim` or `.imd`;
@@ -38,7 +38,7 @@ See also: [Privacy](#privacy) · [Code signing policy](#code-signing-policy)
 ![Image window — files, checksums, a deleted file that can be rescued](docs/screenshot-image.png)
 
 Verified in simulation and automatic tests. **Not verified on real hardware yet**: writing `.imd` to a disk,
-*Verify disk against image…*, and the wrong-format warning on a real disk. *Run in emulator* was only tested up to
+*Verify against image…*, and the wrong-format warning on a real disk. *Run in emulator* was only tested up to
 the arguments handed to Hatari / WinUAE (the WinUAE form is from its documentation).
 
 0.10 added the backup record, `.zip` and Amiga `.dms` images, the Gotek USB stick wizard, editing images and the
