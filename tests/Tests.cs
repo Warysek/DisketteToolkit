@@ -201,6 +201,162 @@ internal static class Tests
         Assert(back.Data.SequenceEqual(img.Data), "DIM data");
     }
 
+    // ------------------------------------------------------------------ ImageDisk (.IMD)
+
+    private static void ThrowsInvalidData(Action action, string what)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        throw new Exception(what + ": expected InvalidDataException");
+    }
+
+    /// <summary>Two tracks written by hand: maps, interleave, all record types, 4 sectors of 512 B each.</summary>
+    private static byte[] SyntheticImd()
+    {
+        var ms = new MemoryStream();
+        void Bytes(params int[] values) { foreach (int v in values) ms.WriteByte((byte)v); }
+        void Full(int record, int seed)
+        {
+            ms.WriteByte((byte)record);
+            for (int i = 0; i < 512; i++) ms.WriteByte((byte)((i + seed) % 251));
+        }
+        var header = System.Text.Encoding.ASCII.GetBytes("IMD 1.18: 02/03/2020 10:20:30\r\nTest disk\r\nsecond line\r\n");
+        ms.Write(header, 0, header.Length);
+        Bytes(0x1A);
+        // cylinder 0, head 0, MFM 250 kbps, ids 3 1 2 4, with cylinder map and head map
+        Bytes(5, 0, 0x80 | 0x40 | 0, 4, 2, 3, 1, 2, 4, 7, 7, 7, 7, 0, 0, 0, 0);
+        Full(1, 1);          // id 3 normal
+        Bytes(2, 0xE5);      // id 1 compressed
+        Full(3, 2);          // id 2 deleted mark
+        Bytes(0);            // id 4 unavailable
+        // cylinder 0, head 1, ids 1 2 3 4
+        Bytes(5, 0, 1, 4, 2, 1, 2, 3, 4);
+        Full(5, 3);          // id 1 data error
+        Bytes(8, 0x11);      // id 2 compressed, deleted + data error
+        Bytes(2, 0);         // id 3 compressed zeros
+        Full(1, 4);          // id 4 normal
+        return ms.ToArray();
+    }
+
+    private static void T_Imd_ParseWriteIdentical()
+    {
+        var file = SyntheticImd();
+        var imd = ImdFormat.Parse(file);
+        Eq(2, imd.Tracks.Count, "IMD tracks");
+        Assert(imd.Text.StartsWith("IMD 1.18: 02/03/2020 10:20:30\r\n"), "IMD header line");
+        Eq("Test disk\r\nsecond line\r\n", imd.Comment, "IMD comment");
+        var first = imd.Tracks[0];
+        Assert(first.SectorIds.SequenceEqual(new byte[] { 3, 1, 2, 4 }), "IMD numbering map");
+        Assert(first.CylinderMap!.SequenceEqual(new byte[] { 7, 7, 7, 7 }), "IMD cylinder map");
+        Assert(first.HeadMap!.SequenceEqual(new byte[] { 0, 0, 0, 0 }), "IMD head map");
+        Eq(ImdSectorStatus.DeletedMark, first.Sectors[2].Status, "IMD deleted mark");
+        Eq(ImdSectorStatus.Unavailable, first.Sectors[3].Status, "IMD unavailable");
+        Assert(first.Sectors[1].Data.Length == 512 && first.Sectors[1].Data.All(b => b == 0xE5), "IMD compressed record");
+        var second = imd.Tracks[1];
+        Assert(second.CylinderMap == null && second.HeadMap == null, "IMD without maps");
+        Eq(ImdSectorStatus.DataError, second.Sectors[0].Status, "IMD data error");
+        Eq(ImdSectorStatus.DeletedDataError, second.Sectors[1].Status, "IMD deleted data error");
+        Assert(ImdFormat.Write(imd).SequenceEqual(file), "IMD parse + write must be byte-identical");
+    }
+
+    private static void T_Imd_LoadMarksSectors()
+    {
+        Eq(ImageKind.Imd, ImageFile.Detect("x.bin", SyntheticImd()), "IMD detect by magic");
+        var r = ImdFormat.Load(SyntheticImd());
+        Eq("1x2x4", r.Image.Geometry.Short, "IMD geometry");
+        Eq("Test disk\nsecond line", r.Text, "IMD comment text");
+        Assert(r.Problems.Select(p => p.Lba).SequenceEqual(new long[] { 1, 3, 4, 5 }), "IMD problem LBAs");
+        Eq(ImdSectorStatus.Unavailable, r.Problems[1].Status, "IMD problem status");
+        Assert(r.Image.Data.Skip(0).Take(512).All(b => b == 0xE5), "IMD: id 1 lands at LBA 0");
+        Assert(r.Image.Data.Skip(3 * 512).Take(512).All(b => b == 0), "IMD: unavailable sector is zeros");
+        Eq(1, r.Warnings.Count, "IMD warning about not normal sectors");
+    }
+
+    private static void T_Imd_RoundTripDiskImage()
+    {
+        foreach (var geometry in new[] { DiskGeometry.Dd720, DiskGeometry.Hd1440 })
+        {
+            var img = DiskFormatter.CreateBlank(geometry, FormatStyle.Pc, null, new Random(5));
+            var imd = ImdFormat.Parse(ImdFormat.Save(img));
+            Eq(geometry.IsHighDensity ? 3 : 5, imd.Tracks[0].Mode, "IMD mode " + geometry.Short);
+            var back = ImdFormat.Load(ImdFormat.Save(img));
+            Eq(geometry, back.Image.Geometry, "IMD geometry " + geometry.Short);
+            Assert(back.Image.Data.SequenceEqual(img.Data), "IMD data " + geometry.Short);
+            Assert(back.Warnings.Count == 0 && back.Problems.Count == 0, "IMD plain image has no warnings");
+        }
+        // sectors a rescue could not read stay unavailable instead of zeros
+        var damaged = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, null, new Random(6));
+        var loaded = ImdFormat.Load(ImdFormat.Save(damaged, new HashSet<long> { 5, 100 }, "rescued"));
+        Assert(loaded.Problems.Select(p => p.Lba).SequenceEqual(new long[] { 5, 100 }), "IMD unavailable LBAs");
+        Eq("rescued", loaded.Text, "IMD saved comment");
+    }
+
+    private static void T_Imd_MixedLayoutWarns()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, null, new Random(7));
+        var imd = ImdFormat.FromDiskImage(img, null, null, new DateTime(2020, 3, 2, 10, 20, 30));
+        Assert(imd.Text.StartsWith("IMD 1.18: 02/03/2020 10:20:30\r\n"), "IMD created header");
+        ImdSector[] Sectors(int count, int size) =>
+            Enumerable.Range(0, count).Select(i => new ImdSector(ImdSectorStatus.Normal, new byte[size])).ToArray();
+        imd.Tracks.Add(new ImdTrack { Mode = 5, Cylinder = 80, Head = 0, SectorSize = 512, SectorIds = new byte[] { 1, 2, 3 }, Sectors = Sectors(3, 512) });
+        imd.Tracks.Add(new ImdTrack { Mode = 2, Cylinder = 80, Head = 1, SectorSize = 128, SectorIds = new byte[] { 1, 2 }, Sectors = Sectors(2, 128) });
+        var r = ImdFormat.Load(ImdFormat.Write(imd));
+        Eq(DiskGeometry.Dd720, r.Image.Geometry, "mixed IMD keeps the common layout");
+        Assert(r.Image.Data.SequenceEqual(img.Data), "mixed IMD data");
+        Eq(1, r.Warnings.Count, "mixed IMD warning");
+        Assert(r.Warnings[0].Contains("80.0") && r.Warnings[0].Contains("80.1"), "warning names the odd tracks");
+    }
+
+    private static void T_Imd_AbsentTracksStayUnavailable()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, null, new Random(8));
+        var imd = ImdFormat.FromDiskImage(img, null, null, DateTime.Now);
+        imd.Tracks.RemoveAt(imd.Tracks.Count - 1);   // cylinder 79, head 1
+        var r = ImdFormat.Load(ImdFormat.Write(imd));
+        Eq(9, r.Problems.Count, "absent track sectors are problems");
+        Assert(r.Problems.All(p => p.Status == ImdSectorStatus.Unavailable), "absent track sectors are unavailable");
+        var again = ImdFormat.Load(ImdFormat.Save(r.Image, r.Problems.Select(p => p.Lba).ToHashSet()));
+        Eq(9, again.Problems.Count, "re-saved IMD keeps them unavailable");
+    }
+
+    private static void T_Imd_RejectsMemoryBomb()
+    {
+        // 40 tracks of 255 compressed 8 KB sectors: a ~30 KB file that would expand to 80 MB
+        var ms = new MemoryStream();
+        var header = System.Text.Encoding.ASCII.GetBytes("IMD 1.18\r\n\u001A");
+        ms.Write(header, 0, header.Length);
+        for (int cylinder = 0; cylinder < 40; cylinder++)
+        {
+            ms.Write(new byte[] { 5, (byte)cylinder, 0, 255, 6 }, 0, 5);
+            for (int id = 1; id <= 255; id++) ms.WriteByte((byte)id);
+            for (int id = 1; id <= 255; id++) { ms.WriteByte(2); ms.WriteByte(0); }
+        }
+        Assert(ms.Length < 40000, "bomb file is small");
+        ThrowsInvalidData(() => ImdFormat.Parse(ms.ToArray()), "memory bomb");
+    }
+
+    private static void T_Imd_RejectsBadFiles()
+    {
+        var file = SyntheticImd();
+        ThrowsInvalidData(() => ImdFormat.Parse(file.Take(file.Length - 10).ToArray()), "truncated data");
+        ThrowsInvalidData(() => ImdFormat.Parse(file.Take(file.Length - 515).ToArray()), "truncated track");
+        ThrowsInvalidData(() => ImdFormat.Parse(System.Text.Encoding.ASCII.GetBytes("IMD 1.18: no end of comment")), "no 0x1A");
+        ThrowsInvalidData(() => ImdFormat.Parse(System.Text.Encoding.ASCII.GetBytes("not an imd file\u001A")), "no magic");
+        var badMode = (byte[])file.Clone();
+        badMode[Array.IndexOf(badMode, (byte)0x1A) + 1] = 9;
+        ThrowsInvalidData(() => ImdFormat.Parse(badMode), "mode 9");
+        var garbage = new byte[2000];
+        new Random(1).NextBytes(garbage);
+        System.Text.Encoding.ASCII.GetBytes("IMD 1.18\u001A").CopyTo(garbage, 0);
+        try { ImdFormat.Parse(garbage); } catch (InvalidDataException) { }
+        ThrowsInvalidData(() => ImdFormat.Load(System.Text.Encoding.ASCII.GetBytes("IMD 1.18\r\n\u001A")), "no tracks");
+        // 1000 kbps (ED) has no IMD mode
+        bool refused = false;
+        try { ImdFormat.Save(new DiskImage(new DiskGeometry(80, 2, 36))); }
+        catch (NotSupportedException) { refused = true; }
+        Assert(refused, "ED image must be refused");
+    }
+
     private static void T_ImageFile_DetectForeignFormats()
     {
         Eq(ImageKind.Stx, ImageFile.Detect("x.bin", System.Text.Encoding.ASCII.GetBytes("RSY\0abcd")), "STX");

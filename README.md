@@ -145,6 +145,11 @@ certificate by [SignPath Foundation](https://signpath.org) *(application in prog
 - Add-ons that the program downloads on request (Greaseweazle Host Tools, fdrawcmd.sys, FreeDOS) are not part of
   the signed package and keep their own authors' signatures and licences.
 
+## Thanks
+
+- The ImageDisk (`.IMD`) image format is by Dave Dunfield — [dunfield.classiccmp.org](https://dunfield.classiccmp.org/).
+  The format description is public domain; Diskette Toolkit has its own code for it.
+
 ## Licence
 
 [GNU GPL v3](LICENSE). The FreeDOS boot sector embedded in the program is GPL v2 or later

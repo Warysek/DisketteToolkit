@@ -365,56 +365,33 @@ public sealed class GwSession
     public sealed record ImdTrack(List<int> CylinderIds, Dictionary<int, byte[]> Sectors, int RateKbps);
 
     /// <summary>
-    /// Stopy IMD souboru (ImageDisk), jak ho zapisuje gw: záznam stopy = režim, válec, hlava (bit 7 = mapa válců,
-    /// bit 6 = mapa hlav), počet sektorů, velikost, mapa sektorů, [mapa válců], [mapa hlav], data sektorů
-    /// (0 = žádná, sudé = 1 bajt opakovaný, liché = celý sektor).
+    /// Stopy IMD souboru (ImageDisk), jak ho zapisuje gw: čísla válců z hlaviček sektorů (mapa válců), data
+    /// nečitelných sektorů chybí, ostatní podle čísla sektoru; rychlost záznamu. Vadný soubor = null.
     /// </summary>
     public static Dictionary<(int cyl, int head), ImdTrack>? ImdTracks(string path)
     {
-        if (!File.Exists(path)) return null;
-        var b = File.ReadAllBytes(path);
-        int i = Array.IndexOf(b, (byte)0x1A);
-        if (i < 0) return null;
-        i++;
+        var imd = ReadImd(path);
+        if (imd == null) return null;
         var result = new Dictionary<(int, int), ImdTrack>();
-        try
+        foreach (var track in imd.Tracks)
         {
-            while (i + 5 <= b.Length)
-            {
-                int mode = b[i], cyl = b[i + 1], head = b[i + 2], n = b[i + 3], size = 128 << Math.Min((int)b[i + 4], 6);
-                var rmap = new int[n];
-                for (int k = 0; k < n; k++) rmap[k] = b[i + 5 + k];
-                i += 5 + n;
-                var cyls = new List<int>();
-                if ((head & 0x80) != 0) { for (int k = 0; k < n; k++) cyls.Add(b[i + k]); i += n; }
-                else for (int k = 0; k < n; k++) cyls.Add(cyl);
-                if ((head & 0x40) != 0) i += n;
-                var sectors = new Dictionary<int, byte[]>();
-                for (int k = 0; k < n; k++)
-                {
-                    int rec = b[i++];
-                    if (rec == 0) continue;
-                    var data = new byte[size];
-                    if (rec % 2 == 0) { for (int x = 0; x < size; x++) data[x] = b[i]; i++; }
-                    else { Buffer.BlockCopy(b, i, data, 0, size); i += size; }
-                    sectors[rmap[k]] = data;
-                }
-                result[(cyl, head & 1)] = new ImdTrack(cyls, sectors, (mode % 3) switch { 0 => 500, 1 => 300, _ => 250 });
-            }
+            var cylinderIds = track.CylinderMap?.Select(c => (int)c).ToList() ?? Enumerable.Repeat(track.Cylinder, track.Sectors.Length).ToList();
+            var sectors = new Dictionary<int, byte[]>();
+            for (int i = 0; i < track.Sectors.Length; i++)
+                if (track.Sectors[i].Status != Formats.ImdSectorStatus.Unavailable) sectors[track.SectorIds[i]] = track.Sectors[i].Data;
+            result[(track.Cylinder, track.Head)] = new ImdTrack(cylinderIds, sectors, track.RateKbps);
         }
-        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException) { return null; }
         return result;
     }
 
     /// <summary>Velikost sektoru z prvního záznamu stopy v IMD souboru (ImageDisk).</summary>
-    public static int? ImdSectorSize(string path)
+    public static int? ImdSectorSize(string path) => ReadImd(path)?.Tracks.FirstOrDefault()?.SectorSize;
+
+    private static Formats.ImdFile? ReadImd(string path)
     {
         if (!File.Exists(path)) return null;
-        var b = File.ReadAllBytes(path);
-        int i = Array.IndexOf(b, (byte)0x1A);
-        if (i < 0 || i + 5 >= b.Length) return null;
-        int code = b[i + 5];
-        return code <= 6 ? 128 << code : null;
+        try { return Formats.ImdFormat.Parse(File.ReadAllBytes(path)); }
+        catch (InvalidDataException) { return null; }
     }
 
     // ------------------------------------------------------------------ čtení

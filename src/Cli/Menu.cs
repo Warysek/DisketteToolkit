@@ -42,7 +42,7 @@ internal static class Menu
                     case "3": ReadDisk(); break;
                     case "4": WriteDisk(); break;
                     case "5": ProfilesCommand.Interactive(); break;
-                    case "6": Program.Convert(AskFile("Vstupní image"), Ui.Ask("Výstupní soubor (.st / .msa / .dim)")); break;
+                    case "6": Program.Convert(AskFile("Vstupní image"), Ui.Ask("Výstupní soubor (.st / .msa / .dim / .imd)")); break;
                     case "7": NewImage(); break;
                     case "8":
                         {
@@ -85,7 +85,7 @@ internal static class Menu
     private static void ReadDisk()
     {
         string drive = AskDrive();
-        string file = Ui.Ask("Uložit do souboru (.st / .msa / .dim)");
+        string file = Ui.Ask("Uložit do souboru (.st / .msa / .dim / .imd)");
         if (Path.GetExtension(file).Length == 0) file += ".st";
         Program.Read(drive, file, SideMode.Auto);
     }

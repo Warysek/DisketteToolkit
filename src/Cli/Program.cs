@@ -304,7 +304,7 @@ internal static class Program
         try { img = DiskOperations.ReadDisk(dev, sides, result, Ui.Progress, Cancel.Token); }
         finally { Busy = false; }
         Ui.EndProgress();
-        ImageFile.Save(img, output);
+        ImageFile.Save(img, output, BadSector.ToLbas(result.BadSectors, img.Geometry));
         Report(result);
         Ui.Ok($"Uloženo: {output} ({img.Geometry})");
         return result.Success ? 0 : 4;
@@ -356,7 +356,7 @@ internal static class Program
         var loaded = ImageFile.Load(input);
         if (loaded.Image == null) throw new OperationException(loaded.NotLoadedReason ?? "Image nejde načíst.");
         if (File.Exists(output) && !Ui.Confirm($"Soubor {output} už existuje. Přepsat?")) return 1;
-        ImageFile.Save(loaded.Image, output);
+        ImageFile.Save(loaded.Image, output, loaded.UnavailableLbas);
         long size = new FileInfo(output).Length;
         Ui.Ok($"Převedeno: {Path.GetFileName(input)} ({ImageFile.Describe(loaded.Kind)}) → {Path.GetFileName(output)}, {size:N0} B".Replace(',', ' '));
         return 0;
@@ -493,7 +493,7 @@ Bez parametrů se spustí jednoduché menu.
 
   dtk detect                         zjistí mechaniky a co umí
   dtk info <image> [--all]           popis image, verdikt zápisu, výpis souborů
-  dtk read <A:> <soubor.st|.msa|.dim> [--sides auto|1|2]
+  dtk read <A:> <soubor.st|.msa|.dim|.imd> [--sides auto|1|2]
                                          načte disketu do image
   dtk write <image> <A:> [--format] [--no-verify]
                                          zapíše image na disketu
@@ -508,7 +508,7 @@ Bez parametrů se spustí jednoduché menu.
                                          test povrchu + mapa + kontrola souborového systému
   dtk check <obraz> [--repair]       kontrola obrazu, oprava do nového souboru
   dtk formats                        přehled 3,5"" formátů různých počítačů
-  dtk convert <vstup> <výstup>       převod mezi .ST, .MSA, .DIM, .IMG a .ADF
+  dtk convert <vstup> <výstup>       převod mezi .ST, .MSA, .DIM, .IMD, .IMG a .ADF
   dtk new <soubor> [--geometry 80x2x9] [--hybrid|--atari|--pc] [--label JMENO]
                                          vytvoří prázdný image
   dtk new <soubor> --profile <id>    prázdný obraz libovolného systému (amiga, amiga-ofs, mac-800, msx …)

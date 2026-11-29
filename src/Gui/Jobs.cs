@@ -80,7 +80,8 @@ internal sealed class Jobs
             Format = img.Geometry.ToString(),
         };
         rec.Missing.AddRange(result.BadSectors.Select(b => b.ToString()));
-        return SaveBackup(output, rec, p => ImageFile.Save(img, p), img.Geometry.ToString());
+        var unreadable = BadSector.ToLbas(result.BadSectors, img.Geometry);
+        return SaveBackup(output, rec, p => ImageFile.Save(img, p, unreadable), img.Geometry.ToString());
     }
 
     /// <summary>Rychlá záloha: bez ptaní do složky záloh, název z mechaniky a času, přípona podle diskety.</summary>
@@ -241,7 +242,7 @@ internal sealed class Jobs
         {
             if (img != null && st != null)
             {
-                ImageFile.Save(img, path);
+                ImageFile.Save(img, path, st.Missing);
                 st.History.Add(Tr.F("{0:yyyy-MM-dd HH:mm} {1} ({2}): doplněno {3}, chybí {4}, poskládáno {5}", DateTime.Now, d.Id, d.Name, recovered, st.Missing.Count, st.Voted.Count));
                 if (st.Missing.Count == 0) File.Delete(RescueState.SidecarPath(path));
                 else st.Save(path);
@@ -316,8 +317,8 @@ internal sealed class Jobs
         }
         if (r.FromVariants > 0) Info(Tr.F("Z toho {0} sektorů přibylo až s jiným nastavením převodu toku.", r.FromVariants));
 
-        ImageFile.Save(img, path);
-        st!.History.Add(Tr.F("{0:yyyy-MM-dd HH:mm} z toku ({1}): doplněno {2}, chybí {3}", DateTime.Now, string.Join(", ", scpFiles.Select(Path.GetFileName)), recovered, st.Missing.Count));
+        ImageFile.Save(img, path, st!.Missing);
+        st.History.Add(Tr.F("{0:yyyy-MM-dd HH:mm} z toku ({1}): doplněno {2}, chybí {3}", DateTime.Now, string.Join(", ", scpFiles.Select(Path.GetFileName)), recovered, st.Missing.Count));
         if (st.Missing.Count == 0) File.Delete(RescueState.SidecarPath(path));
         else st.Save(path);
 
@@ -382,7 +383,8 @@ internal sealed class Jobs
         }
         int weak = r.Map.Count(SectorStatus.Weak);
         if (weak > 0) rec.Notes.Add(Tr.F("{0} sektorů se přečetlo až na opakovaný pokus — disketa tam slábne.", weak));
-        return SaveBackup(output, rec, p => ImageFile.Save(r.Image, p), fmt.ToString());
+        var unreadable = r.Map.UnreadableLbas();   // map and image come from the same format geometry
+        return SaveBackup(output, rec, p => ImageFile.Save(r.Image, p, unreadable), fmt.ToString());
     }
 
     private GwFormat GwProbe(GwSession gw, FormatProfile? profile)
@@ -442,6 +444,8 @@ internal sealed class Jobs
     private void LoadWarnings(LoadedImage loaded)
     {
         foreach (var w in loaded.Warnings) Warn(w);
+        if (loaded.DefectiveSectors > 0)
+            Warn(Tr.F("Disketa (PC řadič) neumí zapsat chybu dat ani smazanou značku: {0} nenormálních sektorů se zapíše jako normální — nečitelné s nulami, ostatní s daty z obrazu.", loaded.DefectiveSectors));
     }
 
     private void GwWrite(DetectedDrive d, string path, bool verify)
