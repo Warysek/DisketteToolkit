@@ -191,6 +191,14 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
             }
             catch (Exception e) { MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
         };
+        var sectors = AddButton(Tr.T("Sektory…"), DialogResult.None);
+        sectors.Enabled = loaded.Image != null;
+        sectors.Click += (_, _) =>
+        {
+            string? selectedPath = _list.SelectedItems.Count == 1 && _list.SelectedItems[0].Tag is FatEntry entry ? entry.Path : null;
+            using var viewer = new SectorViewDialog(_img!, Path.GetFileName(_path), selectedPath);
+            viewer.ShowDialog(this);
+        };
         if (_fat)
         {
             var rescue = AddButton(Tr.T("Zachránit soubory…"), DialogResult.None);
@@ -234,6 +242,7 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
                 var it = new ListViewItem(e.Path + (e.IsDirectory ? "\\" : "")) { Tag = e };
                 it.SubItems.Add(e.IsDirectory ? Tr.T("<složka>") : e.Size.ToString("N0"));
                 it.SubItems.Add(e.Modified?.ToString("yyyy-MM-dd HH:mm") ?? "");
+                it.SubItems.Add(AttributesText(e));
                 if (e.IsDirectory) it.ForeColor = Theme.Accent;
                 _list.Items.Add(it);
                 hasFiles = true;
@@ -263,6 +272,15 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
             _list.Items.Add(new ListViewItem(fs.CanCheck || fs.Kind == FsKind.Amiga ? Tr.T("(prázdná disketa)") : Tr.T("(výpis souborů u tohoto systému zatím neumím)")) { ForeColor = Theme.TextDim });
         _list.EndUpdate();
         return hasFiles;
+    }
+
+    /// <summary>Note column text for a FAT entry: hidden and system files are marked.</summary>
+    private static string AttributesText(FatEntry entry)
+    {
+        var marks = new List<string>();
+        if (entry.IsHidden) marks.Add(Tr.T("skrytý"));
+        if (entry.IsSystem) marks.Add(Tr.T("systémový"));
+        return string.Join(", ", marks);
     }
 
     private void UpdateFat()
