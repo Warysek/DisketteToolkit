@@ -116,6 +116,7 @@ internal static class Program
                     return CheckCommand.CheckDisk(target, ParseWriteTest(a.Opt("write-test")), a.Flag("repair", "oprav"), a.Opt("save"));
                 }
             case "formats": case "formaty": return CheckCommand.Formats();
+            case "compare": case "porovnej": return Compare(a.Pos(0, "první obraz"), a.Pos(1, "druhý obraz"));
             case "convert": case "preved": return Convert(a.Pos(0, "vstupní soubor"), a.Pos(1, "výstupní soubor"));
             case "new": case "novy":
                 {
@@ -362,6 +363,24 @@ internal static class Program
         return 0;
     }
 
+    public static int Compare(string firstPath, string secondPath)
+    {
+        string firstName = Path.GetFileName(firstPath), secondName = Path.GetFileName(secondPath);
+        var comparison = ImageComparison.Compare(firstName, ImageFile.Load(firstPath), secondName, ImageFile.Load(secondPath));
+        Ui.Title($"Porovnání {firstName} a {secondName}");
+        var lines = comparison.SummaryLines();
+        if (comparison.IsIdentical)
+        {
+            Ui.Ok(lines[0]);
+            return 0;
+        }
+        foreach (string line in lines) Ui.Warn(line);
+        foreach (var difference in comparison.Differences.Take(60)) Ui.Write("  " + comparison.Describe(difference), ConsoleColor.Gray, true);
+        if (comparison.Differences.Count > 60) Ui.Dim($"  … a dalších {comparison.Differences.Count - 60} sektorů");
+        if (comparison.AffectedFiles.Count > 0) Ui.Warn($"Dotčené soubory ({comparison.AffectedFiles.Count}): {string.Join(", ", comparison.AffectedFiles)}");
+        return 5;
+    }
+
     public static int New(string path, FormatStyle style, string geometry, string? label)
     {
         if (!DiskGeometry.TryParse(geometry, out var g))
@@ -509,6 +528,7 @@ Bez parametrů se spustí jednoduché menu.
   dtk check <obraz> [--repair]       kontrola obrazu, oprava do nového souboru
   dtk formats                        přehled 3,5"" formátů různých počítačů
   dtk convert <vstup> <výstup>       převod mezi .ST, .MSA, .DIM, .IMD, .IMG a .ADF
+  dtk compare <obraz1> <obraz2>      porovná dva obrazy po sektorech (liší-li se, vrací 5)
   dtk new <soubor> [--geometry 80x2x9] [--hybrid|--atari|--pc] [--label JMENO]
                                          vytvoří prázdný image
   dtk new <soubor> --profile <id>    prázdný obraz libovolného systému (amiga, amiga-ofs, mac-800, msx …)

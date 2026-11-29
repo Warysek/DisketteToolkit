@@ -32,6 +32,8 @@ internal interface IJobHost
     void Gauge(string? value, string detail = "", int grade = 0);
     /// <summary>Otevře okno s histogramem toku (soubor .scp).</summary>
     void ShowHistogram(string scpPath, int cyl, int head);
+    /// <summary>Shows the result of comparing a disk or image with an image (firstImage = the image the sector viewer opens).</summary>
+    void ShowComparison(ImageComparison comparison, DiskImage firstImage);
     CancellationToken Token { get; }
     DeviceFactory Factory { get; }
     AppSettings Settings { get; }
@@ -370,6 +372,7 @@ internal sealed class Jobs
         var fmt = GwProbe(gw, null);
         var r = gw.Read(fmt, P, Ct);
         ShowSurface(r.Map, r.Warnings);
+        if (FormatMismatch.Check(r.Image.BootSector, r.Image.Geometry) is { } mismatch) Warn(mismatch);
         LogGwRpm(gw);
         RecordRead(d, r.Image, r.Map);
         if (autoExtension) output = Path.ChangeExtension(output, Backups.Extension(r.Image));
@@ -466,6 +469,51 @@ internal sealed class Jobs
         var w = gw.Write(img, fmt, verify, P, Ct);
         Ok(Tr.F("Zapsáno stop: {0}", w.Written.Count) + (verify ? Tr.T(", ověřeno.") : "."));
         if (w.VerifyRetries.Count > 0) Warn(Tr.F("U {0} stop bylo potřeba zápis opakovat — disketa slábne.", w.VerifyRetries.Count));
+    }
+
+    // ================================================================ ověření proti obrazu
+
+    /// <summary>Reads the disk (never writes) and compares it sector by sector with an image.</summary>
+    public void VerifyDiskAgainstImage(DetectedDrive d, string path)
+    {
+        var loaded = ImageFile.Load(path);
+        var img = loaded.Image ?? throw new OperationException(loaded.NotLoadedReason ?? Tr.T("Obraz nejde načíst."));
+        string name = Path.GetFileName(path);
+        Title(Tr.F("Ověření diskety v {0} proti obrazu {1}", d.Id, name));
+        Info(Tr.F("Obraz: {0}", img.Geometry));
+        ImageComparison comparison;
+        if (d.Kind == DriveKind.Greaseweazle)
+        {
+            var gw = _h.Factory.OpenGw(d, Ct);
+            var fmt = GwFormat.ForImage(img, loaded.IsAmiga);
+            Info(Tr.F("Formát čtení: {0}", fmt));
+            var read = gw.Read(fmt, P, Ct);
+            foreach (string warning in read.Warnings) Warn(warning);
+            comparison = ImageComparison.Compare(name, img, loaded.UnavailableLbas, Tr.T("disketa"), read.Image, read.Map.UnreadableLbas(), secondIsDisk: true);
+        }
+        else
+        {
+            using var dev = _h.Factory.OpenForRead(d, write: false);
+            comparison = DiskOperations.VerifyAgainstImage(dev, img, loaded.UnavailableLbas, name, P, Ct);
+        }
+        ReportComparison(comparison);
+        _h.ShowComparison(comparison, img);
+    }
+
+    private void ReportComparison(ImageComparison comparison)
+    {
+        var lines = comparison.SummaryLines();
+        if (comparison.IsIdentical)
+        {
+            Ok(lines[0]);
+        }
+        else
+        {
+            foreach (string line in lines) Warn(line);
+        }
+        foreach (var difference in comparison.Differences.Take(30)) Err("   " + comparison.Describe(difference));
+        if (comparison.Differences.Count > 30) Dim(Tr.F("… a dalších {0} sektorů (všechny jsou v okně s výsledkem).", comparison.Differences.Count - 30));
+        if (comparison.AffectedFiles.Count > 0) Warn(Tr.F("Dotčené soubory ({0}): {1}", comparison.AffectedFiles.Count, string.Join(", ", comparison.AffectedFiles)));
     }
 
     // ================================================================ spouštěcí disketa
