@@ -19,6 +19,9 @@ internal sealed class AppSettings
     public bool VerifyAfterWrite { get; set; } = true;
     /// <summary>diskcopy.dll ze starších Windows pro spouštěcí disketu MS-DOS.</summary>
     public string? DiskcopyPath { get; set; }
+    /// <summary>Hatari (Atari ST emulator) and WinUAE (Amiga emulator) for the image window's "Run in emulator" button; null = not set.</summary>
+    public string? HatariPath { get; set; }
+    public string? WinUaePath { get; set; }
     public int WindowWidth { get; set; }
     public int WindowHeight { get; set; }
     public bool WindowMaximized { get; set; }
@@ -73,6 +76,8 @@ internal sealed class AppSettings
             s.LastDrive = Get("last_drive") ?? "";
             s.VerifyAfterWrite = Bool("verify", true);
             s.DiskcopyPath = Get("diskcopy_dll");
+            s.HatariPath = Get("hatari_path");
+            s.WinUaePath = Get("winuae_path");
             s.WindowWidth = Int("window_width") ?? 0;
             s.WindowHeight = Int("window_height") ?? 0;
             s.WindowMaximized = Bool("window_maximized", false);
@@ -105,6 +110,8 @@ internal sealed class AppSettings
             W("last_drive", LastDrive);
             W("verify", VerifyAfterWrite ? 1 : 0);
             W("diskcopy_dll", DiskcopyPath);
+            W("hatari_path", HatariPath);
+            W("winuae_path", WinUaePath);
             W("window_width", WindowWidth);
             W("window_height", WindowHeight);
             W("window_maximized", WindowMaximized ? 1 : 0);

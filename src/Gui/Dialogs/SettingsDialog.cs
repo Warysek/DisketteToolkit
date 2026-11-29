@@ -21,6 +21,8 @@ internal sealed class SettingsDialog : DialogBase
     private readonly NumericUpDown _revs = new() { Minimum = 1, Maximum = 10, Width = 60 };
     private readonly NumericUpDown _tracks = new() { Minimum = 40, Maximum = 86, Width = 60 };
     private readonly TextBox _backup = new() { Width = 380 };
+    private readonly TextBox _hatariPath = new() { Width = 380 };
+    private readonly TextBox _winUaePath = new() { Width = 380 };
 
     public enum SetupAction { None, InstallGw, GwFirmware, InstallFdrawcmd }
 
@@ -103,6 +105,12 @@ internal sealed class SettingsDialog : DialogBase
         })));
 
         flow.Controls.Add(new Label { Height = 10 });
+        flow.Controls.Add(Heading(Tr.T("Emulátory")));
+        flow.Controls.Add(Note(Tr.T("Nepovinné. Když je cesta vyplněná, okno obrazu má tlačítko Spustit v emulátoru, které obraz vloží do mechaniky A:.")));
+        AddEmulatorRow(flow, Tr.T("Hatari (Atari ST), hatari.exe:"), _hatariPath, settings.HatariPath, "hatari.exe");
+        AddEmulatorRow(flow, Tr.T("WinUAE (Amiga), winuae.exe:"), _winUaePath, settings.WinUaePath, "winuae.exe");
+
+        flow.Controls.Add(new Label { Height = 10 });
         flow.Controls.Add(Heading(Tr.T("Jazyky")));
         flow.Controls.Add(Note(Tr.F("Další jazyk přidáš souborem xx.lang ve složce {0}. Šablona obsahuje všechny texty programu s anglickým překladem — přepiš text za „ = “ a soubor ulož.", Tr.LangFolder)));
         var tmpl = new Button { Text = Tr.T("Vytvořit šablonu nového jazyka…"), AutoSize = true, FlatStyle = FlatStyle.Flat };
@@ -114,6 +122,17 @@ internal sealed class SettingsDialog : DialogBase
         var ok = AddButton(Tr.T("Uložit"), DialogResult.OK, primary: true);
         ok.Click += (_, _) => Apply();
         Finish();
+    }
+
+    private void AddEmulatorRow(FlowLayoutPanel flow, string label, TextBox box, string? current, string exeName)
+    {
+        box.Text = current ?? "";
+        flow.Controls.Add(new Label { Text = label, AutoSize = true });
+        flow.Controls.Add(Row(box, Browse(() =>
+        {
+            using var o = new OpenFileDialog { Filter = exeName + "|" + exeName + "|" + Tr.T("Programy") + " (*.exe)|*.exe" };
+            if (o.ShowDialog(this) == DialogResult.OK) box.Text = o.FileName;
+        })));
     }
 
     private static FlowLayoutPanel Row(params Control[] controls)
@@ -138,6 +157,8 @@ internal sealed class SettingsDialog : DialogBase
         _s.Drive.GwDrive = _gwDrive.SelectedItem as string ?? "A";
         _s.Drive.Revs = (int)_revs.Value;
         _s.Drive.FluxTracks = (int)_tracks.Value == 82 ? null : (int)_tracks.Value;
+        _s.HatariPath = _hatariPath.Text.Trim().Length > 0 ? _hatariPath.Text.Trim() : null;
+        _s.WinUaePath = _winUaePath.Text.Trim().Length > 0 ? _winUaePath.Text.Trim() : null;
         _s.BackupFolder = _backup.Text.Trim().Length > 0 ? _backup.Text.Trim() : AppSettings.DefaultBackupFolder;
     }
 
