@@ -81,6 +81,58 @@ public sealed class Fat12Writer
         DeleteEntry(e, 0);
     }
 
+    /// <summary>
+    /// Obnoví smazaný soubor na místě (klasické UnErase): adresáři vrátí první písmeno jména a clustery podle
+    /// velikosti znovu zapíše do všech kopií FAT. Předpoklad: soubor ležel v clusterech za sebou od prvního clusteru
+    /// a všechny jsou pořád volné — jinak chyba a obraz zůstane beze změny.
+    /// </summary>
+    /// <param name="deletedPath">Cesta, jak ji vypisuje <see cref="Fat12Volume.ListDeleted"/> (první písmeno je „_“); složky v cestě nesmí být smazané.</param>
+    /// <param name="firstCluster">První cluster z výpisu smazaných — rozliší dva smazané soubory stejného jména.</param>
+    public void Undelete(string deletedPath, int firstCluster, char firstLetter)
+    {
+        var parts = deletedPath.Split('\\', '/').Where(p => p.Length > 0).ToArray();
+        if (parts.Length == 0) throw new ArgumentException(deletedPath);
+        int dir = 0;
+        if (parts.Length > 1)
+        {
+            int parent = Locate(string.Join("\\", parts.Take(parts.Length - 1)));
+            if (parent < 0 || (_d[parent + 11] & 0x10) == 0)
+                throw new OperationException(Tr.T("Složka, ve které soubor ležel, je taky smazaná — soubor tady obnovit nejde, použij Zachránit soubory…."));
+            dir = _d[parent + 26] | (_d[parent + 27] << 8);
+        }
+
+        int e = Slots(dir).TakeWhile(slot => _d[slot] != 0).FirstOrDefault(slot =>
+            _d[slot] == 0xE5 && (_d[slot + 11] & 0x18) == 0 && _d[slot + 11] != 0x0F &&
+            (_d[slot + 26] | (_d[slot + 27] << 8)) == firstCluster &&
+            Fat12Volume.DecodeName(_d, slot).Equals(parts[parts.Length - 1], StringComparison.OrdinalIgnoreCase));
+        if (e == 0) throw new OperationException(Tr.F("{0} mezi smazanými soubory není.", deletedPath));
+
+        char letter = char.ToUpperInvariant(firstLetter);
+        if (letter < 0x21 || letter >= 0x7F || "\"*+,./:;<=>?[\\]|".IndexOf(letter) >= 0)
+            throw new OperationException(Tr.F("Znak „{0}“ nejde použít jako první písmeno jména souboru.", firstLetter));
+        var restoredName = new byte[11];
+        Buffer.BlockCopy(_d, e, restoredName, 0, 11);
+        restoredName[0] = (byte)letter;
+        if (FindEntry(dir, restoredName) >= 0)
+            throw new OperationException(Tr.F("Soubor se jménem {0} už v téže složce je.", Encoding.ASCII.GetString(restoredName, 0, 8).TrimEnd() + "." + Encoding.ASCII.GetString(restoredName, 8, 3).TrimEnd()));
+
+        long size = (uint)BitConverter.ToInt32(_d, e + 28);
+        int needed = (int)((size + _clusterSize - 1) / _clusterSize);
+        if (needed > 0)
+        {
+            if (firstCluster < 2 || firstCluster + needed > _clusters + 2)
+                throw new OperationException(Tr.T("Počáteční cluster souboru je mimo disketu — obnovit ho nejde."));
+            for (int c = firstCluster; c < firstCluster + needed; c++)
+            {
+                if (GetFat(c) != 0)
+                    throw new OperationException(Tr.F("Cluster {0} už zabral jiný soubor, takže soubor obnovit nejde (nebo ležel roztříštěný).", c));
+            }
+            for (int i = 0; i < needed; i++)
+                SetFat(firstCluster + i, i == needed - 1 ? FatTable.EndOfChain : firstCluster + i + 1);
+        }
+        _d[e] = (byte)letter;
+    }
+
     /// <summary>Jméno, pod kterým soubor na disketě bude (8.3, velkými písmeny), ve tvaru výpisu: „HRA.PRG“.</summary>
     public static string ShortNameText(string name)
     {

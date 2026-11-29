@@ -29,6 +29,7 @@ internal interface IFileDropTarget
 internal sealed class ImageDialog : DialogBase, IFileDropTarget
 {
     private readonly string _path;
+    private readonly AppSettings _settings;
     private readonly LoadedImage _loaded;
     private DiskImage? _img;   // po úpravách novější obsah než _loaded.Image
     private readonly ListView _list = new() { View = View.Details, FullRowSelect = true, Dock = DockStyle.Fill, HeaderStyle = ColumnHeaderStyle.Nonclickable };
@@ -38,10 +39,11 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
     private Label? _sizeValue, _fsValue, _checkValue;
     private TextBox? _md5, _sha1, _sha256;
 
-    public ImageDialog(string path, LoadedImage loaded, string folder)
+    public ImageDialog(string path, LoadedImage loaded, string folder, AppSettings settings)
         : base(Tr.F("Obraz — {0}", Path.GetFileName(path)), new Size(860, 660))
     {
         _path = path;
+        _settings = settings;
         _loaded = loaded;
         _img = loaded.Image;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
@@ -141,15 +143,18 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
             var bar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 6, 0, 4) };
             var add = new Button { Text = Tr.T("Přidat soubory…"), AutoSize = true, FlatStyle = FlatStyle.Flat, Enabled = _cannotEdit == null };
             var del = new Button { Text = Tr.T("Smazat"), AutoSize = true, FlatStyle = FlatStyle.Flat, Enabled = _cannotEdit == null };
+            var restore = new Button { Text = Tr.T("Obnovit v obrazu…"), AutoSize = true, FlatStyle = FlatStyle.Flat, Enabled = _cannotEdit == null };
             add.Click += (_, _) =>
             {
                 using var o = new OpenFileDialog { Title = Tr.T("Soubory, které přidat do obrazu"), Multiselect = true, InitialDirectory = folder };
                 if (o.ShowDialog(this) == DialogResult.OK) AddFiles(o.FileNames);
             };
             del.Click += (_, _) => DeleteSelected();
+            restore.Click += (_, _) => RestoreSelected();
             _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete && _cannotEdit == null) DeleteSelected(); };
             bar.Controls.Add(add);
             bar.Controls.Add(del);
+            bar.Controls.Add(restore);
             bar.Controls.Add(Note(_cannotEdit ?? Tr.T("Soubory sem jde přetáhnout i z Průzkumníku (do vybrané složky, jinak do kořene). Před první změnou se uloží kopie původního obrazu."),
                                   _cannotEdit != null ? Theme.Warn : Theme.TextDim, 560));
             _status.Margin = new Padding(0, 4, 0, 0);
@@ -202,6 +207,10 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
         var compare = AddButton(Tr.T("Porovnat s…"), DialogResult.None);
         compare.Enabled = loaded.Image != null;
         compare.Click += (_, _) => CompareWithAnotherImage(folder);
+        var emulatorKind = EmulatorLauncher.KindFor(loaded);
+        var emulator = AddButton(Tr.T("Spustit v emulátoru"), DialogResult.None);
+        emulator.Enabled = emulatorKind != null;
+        emulator.Click += (_, _) => RunInEmulator(emulatorKind!.Value);
         if (_fat)
         {
             var rescue = AddButton(Tr.T("Zachránit soubory…"), DialogResult.None);
@@ -252,7 +261,7 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
             }
             foreach (var d in fat.ListDeleted())
             {
-                var it = new ListViewItem(d.Path + (d.IsDirectory ? "\\" : "")) { ForeColor = Theme.TextDim };
+                var it = new ListViewItem(d.Path + (d.IsDirectory ? "\\" : "")) { ForeColor = Theme.TextDim, Tag = d };
                 it.SubItems.Add(d.IsDirectory ? Tr.T("<složka>") : d.Size.ToString("N0"));
                 it.SubItems.Add(d.Modified?.ToString("yyyy-MM-dd HH:mm") ?? "");
                 it.SubItems.Add(d.Recoverable ? Tr.T("smazaný — jde zachránit") : Tr.T("smazaný — přepsaný"));
@@ -332,6 +341,43 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
         if (entries.Any(e => e.IsDirectory)) q += "\n\n" + Tr.T("Složky se smažou i s obsahem.");
         if (MessageBox.Show(this, q, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         Change(w => { foreach (var e in entries) if (w.Exists(e.Path)) w.Delete(e.Path); }, Tr.F("Smazáno: {0}", entries.Count));
+    }
+
+    /// <summary>Restores the selected deleted file in place (asks for the lost first letter of its name).</summary>
+    private void RestoreSelected()
+    {
+        if (_list.SelectedItems.Count != 1 || _list.SelectedItems[0].Tag is not DeletedEntry { IsDirectory: false } deleted)
+        {
+            SetStatus(Tr.T("Vyber v seznamu jeden smazaný soubor (šedě)."), Theme.Warn);
+            return;
+        }
+        using var ask = new FirstLetterDialog(deleted.Path);
+        if (ask.ShowDialog(this) != DialogResult.OK) return;
+        char letter = ask.Letter;
+        Change(w => w.Undelete(deleted.Path, deleted.FirstCluster, letter), Tr.F("Soubor je obnovený jako {0}", char.ToUpperInvariant(letter) + deleted.Path.Substring(1)));
+    }
+
+    // ------------------------------------------------------------------ emulátor
+
+    private void RunInEmulator(EmulatorKind kind)
+    {
+        string? exe = kind == EmulatorKind.Hatari ? _settings.HatariPath : _settings.WinUaePath;
+        if (string.IsNullOrEmpty(exe))
+        {
+            MessageBox.Show(this, kind == EmulatorKind.Hatari
+                ? Tr.T("Cesta k Hatari (emulátor Atari ST) není nastavená. Nastav ji v Nastavení → Emulátory.")
+                : Tr.T("Cesta k WinUAE (emulátor Amigy) není nastavená. Nastav ji v Nastavení → Emulátory."),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        try
+        {
+            EmulatorLauncher.Start(kind, exe!, EmulatorLauncher.PrepareImage(kind, _path, _img!));
+        }
+        catch (Exception e) when (e is OperationException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or OverflowException)
+        {
+            MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     /// <summary>Změna na kopii, uložení obrazu (a jednou kopie původního), obnovení seznamu.</summary>

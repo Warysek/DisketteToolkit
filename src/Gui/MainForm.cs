@@ -52,7 +52,7 @@ internal sealed class MainForm : Form, IJobHost
     private readonly FlowLayoutPanel _actions = new();
     private readonly Label _secDisk = new(), _secImages = new(), _secHelp = new();
     private readonly ActionButton _aRead = new(), _aWrite = new(), _aVerify = new(), _aFormat = new(), _aTest = new(), _aErase = new(), _aSetup = new(), _aBoot = new(), _aBatch = new(), _aDiag = new(), _aRescue = new(), _aQuick = new(), _iGotek = new();
-    private readonly ActionButton _iOpen = new(), _iCheck = new(), _iConvert = new(), _iNew = new(), _iFolder = new();
+    private readonly ActionButton _iOpen = new(), _iCheck = new(), _iConvert = new(), _iNew = new(), _iFolder = new(), _iFolderConvert = new();
     private readonly ActionButton _hFormats = new(), _hAbout = new(), _hReport = new(), _hDonate = new();
     private readonly ToolTip _tips = new();
 
@@ -273,6 +273,7 @@ internal sealed class MainForm : Form, IJobHost
         Add(_iOpen, "🗀", (_, _) => DoOpenImage(null), minor);
         Add(_iCheck, "✔", (_, _) => DoCheckImage(), minor);
         Add(_iFolder, "≡", (_, _) => DoCheckFolder(), minor);
+        Add(_iFolderConvert, "⇉", (_, _) => DoConvertFolder(), minor);
         Add(_iConvert, "⇄", (_, _) => DoConvert(), minor);
         Add(_iNew, "✦", (_, _) => DoNewImage(), minor);
         Add(_iGotek, "▣", (_, _) => DoGotek(), minor);
@@ -436,6 +437,8 @@ internal sealed class MainForm : Form, IJobHost
         _iCheck.Subtitle = Tr.T("FAT12 — oprava do kopie");
         _iFolder.Text = Tr.T("Kontrola složky obrazů…");
         _iFolder.Subtitle = Tr.T("všechny obrazy najednou");
+        _iFolderConvert.Text = Tr.T("Převést složku obrazů…");
+        _iFolderConvert.Subtitle = "ST / MSA / DIM / IMD";
         _iConvert.Text = Tr.T("Převést formát…");
         _iConvert.Subtitle = "ST ⇄ MSA ⇄ IMG ⇄ DIM";
         _iNew.Text = Tr.T("Nový prázdný obraz…");
@@ -959,7 +962,7 @@ internal sealed class MainForm : Form, IJobHost
         try { loaded = ImageFile.Load(path); }
         catch (Exception e) { Error(e.Message); return; }
         if (loaded.Image != null && !_busy) ShowImageOnMap(loaded.Image, Path.GetFileName(path));
-        using var dlg = new ImageDialog(path, loaded, folder ?? InitialFolder());
+        using var dlg = new ImageDialog(path, loaded, folder ?? InitialFolder(), _settings);
         var result = dlg.ShowDialog(this);
         string file = path;
         if (result == DialogResult.Yes && Selected != null) DoWrite(file);
@@ -1021,6 +1024,15 @@ internal sealed class MainForm : Form, IJobHost
         string folder = f.SelectedPath;
         _settings.LastFolder = folder;
         RunJob(j => j.CheckFolder(folder));
+    }
+
+    private void DoConvertFolder()
+    {
+        using var dlg = new ConvertFolderDialog(InitialFolder());
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        string source = dlg.Source, output = dlg.Output.Length > 0 ? dlg.Output : FolderConvert.DefaultOutput(dlg.Source), extension = dlg.Extension;
+        _settings.LastFolder = source;
+        RunJob(j => j.ConvertFolder(source, output, extension));
     }
 
     private void DoCheckImage()

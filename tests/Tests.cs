@@ -2915,6 +2915,188 @@ internal static class Tests
         Assert(r2.SystemAreaDamaged, "nečitelná FAT se v záznamu ohlásí");
     }
 
+    private static void T_Emulator_ArgumentsAndTempCopy()
+    {
+        Eq("--disk-a \"C:\\my games\\a.st\"", EmulatorLauncher.BuildArguments(EmulatorKind.Hatari, "C:\\my games\\a.st"), "Hatari: disk A, path with spaces quoted");
+        Eq("-s floppy0=\"C:\\my games\\a.adf\"", EmulatorLauncher.BuildArguments(EmulatorKind.WinUae, "C:\\my games\\a.adf"), "WinUAE: floppy0, path with spaces quoted");
+
+        string dir = Path.Combine(_tmp, "emulator");
+        Directory.CreateDirectory(dir);
+        var atari = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "EMU", new Random(31));
+        string st = Path.Combine(dir, "game.st");
+        ImageFile.Save(atari, st);
+        Eq(EmulatorKind.Hatari, EmulatorLauncher.KindFor(ImageFile.Load(st)), "Atari image goes to Hatari");
+        Eq(st, EmulatorLauncher.PrepareImage(EmulatorKind.Hatari, st, atari), ".st next to the user's files is passed as it is");
+
+        var pc = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "PC", new Random(32));
+        string pcImage = Path.Combine(dir, "pc.img");
+        ImageFile.Save(pc, pcImage);
+        Eq(null, EmulatorLauncher.KindFor(ImageFile.Load(pcImage)), "PC image has no emulator");
+
+        string adf = Path.Combine(dir, "amiga.adf");
+        ImageFile.Save(new DiskImage(new DiskGeometry(80, 2, 11), null), adf);
+        Eq(EmulatorKind.WinUae, EmulatorLauncher.KindFor(ImageFile.Load(adf)), ".adf goes to WinUAE");
+
+        // .imd (not readable by Hatari) and an image unpacked from a .zip get a temporary copy
+        string imd = Path.Combine(dir, "game.imd");
+        ImageFile.Save(atari, imd);
+        string copy = EmulatorLauncher.PrepareImage(EmulatorKind.Hatari, imd, ImageFile.Load(imd).Image!);
+        Assert(copy.StartsWith(ZipImages.TempRoot) && copy.EndsWith(".st"), "imd: temporary .st copy " + copy);
+        Assert(File.ReadAllBytes(copy).SequenceEqual(atari.Data), "the copy has the same sectors");
+
+        string zip = Path.Combine(dir, "pack.zip");
+        MakeZip(zip, ("disk.st", atari.Data));
+        string unpacked = ZipImages.Extract(zip, "disk.st");
+        string zipCopy = EmulatorLauncher.PrepareImage(EmulatorKind.Hatari, unpacked, ImageFile.Load(unpacked).Image!);
+        Assert(zipCopy != unpacked && zipCopy.StartsWith(ZipImages.TempRoot) && File.Exists(zipCopy), "zip: own temporary copy");
+    }
+
+    private static void T_FolderConvert_MsaAndImd()
+    {
+        string source = Path.Combine(_tmp, "convert", "games");
+        string output = Path.Combine(_tmp, "convert", "out");
+        Directory.CreateDirectory(Path.Combine(source, "sub"));
+        var one = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "ONE", new Random(33));
+        var two = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "TWO", new Random(34));
+        var three = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, "THREE", new Random(35));
+        File.WriteAllBytes(Path.Combine(source, "one.st"), one.Data);
+        File.WriteAllBytes(Path.Combine(source, "sub", "two.msa"), MsaFormat.Save(two));
+        MakeZip(Path.Combine(source, "pack.zip"), ("three.st", three.Data));
+        File.WriteAllBytes(Path.Combine(source, "protected.scp"), new byte[100]);   // flux: cannot be converted
+
+        var results = new List<ConvertResult>();
+        FolderConvert.Run(source, output, ".msa", results.Add);
+        Eq(3, results.Count(r => r.Status == ConvertStatus.Ok), "three images converted: " + string.Join(" | ", results.Select(r => r.Status + " " + r.Message)));
+        Eq(1, results.Count(r => r.Status == ConvertStatus.Skipped), "the flux file is skipped, not an error");
+        Assert(MsaFormat.Load(File.ReadAllBytes(Path.Combine(output, "one.msa"))).Data.SequenceEqual(one.Data), "plain image converted");
+        Assert(File.Exists(Path.Combine(output, "sub", "two.msa")), "relative path kept");
+        Assert(MsaFormat.Load(File.ReadAllBytes(Path.Combine(output, "pack", "three.msa"))).Data.SequenceEqual(three.Data), "image from the zip is in a folder named after the zip");
+
+        // a second run never overwrites
+        byte[] firstRun = File.ReadAllBytes(Path.Combine(output, "one.msa"));
+        FolderConvert.Run(source, output, ".msa", _ => { });
+        Assert(File.Exists(Path.Combine(output, "one (2).msa")) && File.Exists(Path.Combine(output, "pack", "three (2).msa")), "existing files get \" (2)\"");
+        Assert(File.ReadAllBytes(Path.Combine(output, "one.msa")).SequenceEqual(firstRun), "the first result is untouched");
+
+        // the output folder inside the source is not converted again
+        FolderConvert.Run(source, Path.Combine(source, "converted"), ".st", _ => { });
+        var inside = FolderConvert.Run(source, Path.Combine(source, "converted"), ".st", _ => { });
+        Eq(3, inside.Count(r => r.Status == ConvertStatus.Ok), "output folder inside the source is skipped while walking");
+
+        // .imd keeps unavailable sectors
+        string imdSource = Path.Combine(_tmp, "convert", "imd-source");
+        Directory.CreateDirectory(imdSource);
+        File.WriteAllBytes(Path.Combine(imdSource, "bad.imd"), ImdFormat.Save(one, new HashSet<long> { 5 }));
+        FolderConvert.Run(imdSource, Path.Combine(_tmp, "convert", "imd-out"), ".imd", _ => { });
+        var kept = ImageFile.Load(Path.Combine(_tmp, "convert", "imd-out", "bad.imd"));
+        Assert(kept.UnavailableLbas != null && kept.UnavailableLbas.Contains(5), "unavailable sector survives imd -> imd");
+
+        // a geometry the target cannot hold is skipped
+        string edSource = Path.Combine(_tmp, "convert", "ed-source");
+        Directory.CreateDirectory(edSource);
+        File.WriteAllBytes(Path.Combine(edSource, "ed.img"), new byte[80 * 2 * 36 * 512]);
+        var ed = new List<ConvertResult>();
+        FolderConvert.Run(edSource, Path.Combine(_tmp, "convert", "ed-out"), ".imd", ed.Add);
+        Eq(1, ed.Count, "one image");
+        Assert(ed[0].Status != ConvertStatus.Ok && !File.Exists(Path.Combine(_tmp, "convert", "ed-out", "ed.imd")), "2.88 MB does not go to .imd: " + ed[0].Status + " " + ed[0].Message);
+
+        Eq(Path.Combine(_tmp, "convert", "converted"), FolderConvert.DefaultOutput(source), "default output folder is next to the source");
+    }
+
+    private static void T_Undelete_InPlace()
+    {
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "UNDEL", new Random(36));
+        var w = new Fat12Writer(img.Data);
+        var hello = Bytes(3000, 11);
+        w.AddFile("HELLO.BIN", hello);
+        w.AddFile("DIR\\NESTED.BIN", Bytes(1500, 12));
+        w.AddFile("KEEP.BIN", Bytes(2000, 13));
+        byte[] before = (byte[])img.Data.Clone();
+
+        // delete and restore: the whole image is byte for byte what it was
+        w.Delete("HELLO.BIN");
+        var deleted = Fat12Volume.TryOpen(img.Data, out _)!.ListDeleted().Single(d => d.Path == "_ELLO.BIN");
+        new Fat12Writer(img.Data).Undelete(deleted.Path, deleted.FirstCluster, 'h');
+        Assert(img.Data.SequenceEqual(before), "restored image is identical to the original (directory, both FAT copies, data)");
+        var restored = Fat12Volume.TryOpen(img.Data, out _)!;
+        Assert(restored.ReadFile(restored.ListAll().Single(e => e.Path == "HELLO.BIN")).SequenceEqual(hello), "file content");
+
+        // a file in a folder
+        w.Delete("DIR\\NESTED.BIN");
+        var nested = Fat12Volume.TryOpen(img.Data, out _)!.ListDeleted().Single(d => d.Path == "DIR\\_ESTED.BIN");
+        new Fat12Writer(img.Data).Undelete(nested.Path, nested.FirstCluster, 'N');
+        Assert(img.Data.SequenceEqual(before), "restored file inside a folder");
+
+        // a cluster that was reused: refused, image unchanged
+        w.Delete("HELLO.BIN");
+        deleted = Fat12Volume.TryOpen(img.Data, out _)!.ListDeleted().Single(d => d.Path == "_ELLO.BIN");
+        new Fat12Writer(img.Data).AddFile("NEW.BIN", Bytes(2000, 14));   // takes the first freed cluster
+        byte[] afterReuse = (byte[])img.Data.Clone();
+        bool refused = false;
+        try { new Fat12Writer(img.Data).Undelete(deleted.Path, deleted.FirstCluster, 'H'); }
+        catch (OperationException) { refused = true; }
+        Assert(refused && img.Data.SequenceEqual(afterReuse), "reused cluster: refused and nothing changed");
+
+        // saved through ImageEdit: backup copy of the original is made first
+        string path = Path.Combine(_tmp, "undelete.st");
+        var fresh = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "UNDEL", new Random(37));
+        new Fat12Writer(fresh.Data).AddFile("GAME.PRG", Bytes(2500, 15));
+        byte[] original = (byte[])fresh.Data.Clone();
+        new Fat12Writer(fresh.Data).Delete("GAME.PRG");
+        ImageFile.Save(fresh, path);
+        var loaded = ImageFile.Load(path).Image!;
+        var gone = Fat12Volume.TryOpen(loaded.Data, out _)!.ListDeleted().Single();
+        var (after, backup) = ImageEdit.Apply(path, loaded, writer => writer.Undelete(gone.Path, gone.FirstCluster, 'G'));
+        Assert(backup != null && File.Exists(backup), "backup of the image before the change");
+        Assert(ImageFile.Load(path).Image!.Data.SequenceEqual(original) && after.Data.SequenceEqual(original), "saved image has the file back");
+    }
+
+    private static void T_WriteProtectTip_OnlyOnce()
+    {
+        WriteProtectTip.Reset();
+        string? first = WriteProtectTip.TakeOnce();
+        Assert(first != null && first.StartsWith("Tip"), "first call returns the tip");
+        Eq(null, WriteProtectTip.TakeOnce(), "second call: nothing");
+        WriteProtectTip.Reset();
+    }
+
+    private static void T_FolderConvert_SafeOutputFolders()
+    {
+        string root = Path.Combine(_tmp, "convert-safe");
+        string source = Path.Combine(root, "src");
+        string output = Path.Combine(root, "out");
+        Directory.CreateDirectory(source);
+        var disk = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari, "SAFE", new Random(38));
+        File.WriteAllBytes(Path.Combine(source, "a.st"), disk.Data);
+        MakeZip(Path.Combine(source, "evil.zip"), ("../evil.st", disk.Data), ("C:/evil.st", disk.Data), ("ok/fine.st", disk.Data));
+
+        var results = new List<ConvertResult>();
+        FolderConvert.Run(source, output, ".msa", results.Add);
+        Eq(2, results.Count(r => r.Status == ConvertStatus.Ok), "a.st and the harmless zip entry: " + string.Join(" | ", results.Select(r => r.Status + " " + r.Message)));
+        Eq(2, results.Count(r => r.Status == ConvertStatus.Skipped), "the two dangerous entries are skipped");
+        Assert(File.Exists(Path.Combine(output, "evil", "ok", "fine.msa")), "harmless entry converted");
+        Assert(!File.Exists(Path.Combine(root, "evil.msa")) && !File.Exists(Path.Combine(output, "evil.msa")) && !File.Exists(Path.Combine(output, "C", "evil.msa")), "nothing written outside the zip's folder");
+        Eq(1, Directory.GetFiles(root, "*.msa", SearchOption.AllDirectories).Count(f => Path.GetFileName(f) != "fine.msa"), "only a.msa besides fine.msa");
+
+        // output == source is refused
+        bool refused = false;
+        try { FolderConvert.Run(source, source, ".msa", _ => { }); }
+        catch (OperationException) { refused = true; }
+        Assert(refused, "output folder equal to the source is refused");
+
+        // output = parent of the source works
+        var inParent = new List<ConvertResult>();
+        FolderConvert.Run(source, root, ".st", inParent.Add);
+        Assert(inParent.Count(r => r.Status == ConvertStatus.Ok) >= 2 && File.Exists(Path.Combine(root, "a.st")), "output in the parent folder converts the images");
+
+        // output inside the source: its files are not converted again
+        string inside = Path.Combine(source, "converted");
+        FolderConvert.Run(source, inside, ".st", _ => { });
+        var again = new List<ConvertResult>();
+        FolderConvert.Run(source, inside, ".st", again.Add);
+        Eq(2, again.Count(r => r.Status == ConvertStatus.Ok), "files in the output folder inside the source are left out");
+    }
+
     private static void T_FolderCheck_FindsProblems()
     {
         string dir = Path.Combine(_tmp, "folder-check");

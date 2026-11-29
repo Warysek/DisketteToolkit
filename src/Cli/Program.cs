@@ -118,6 +118,7 @@ internal static class Program
             case "formats": case "formaty": return CheckCommand.Formats();
             case "compare": case "porovnej": return Compare(a.Pos(0, "první obraz"), a.Pos(1, "druhý obraz"));
             case "convert": case "preved": return Convert(a.Pos(0, "vstupní soubor"), a.Pos(1, "výstupní soubor"));
+            case "convert-folder": case "preved-slozku": return ConvertFolder(a.Pos(0, "zdrojová složka"), a.Pos(1, "cílová složka"), a.Pos(2, "přípona (.st .msa .dim .imd)"));
             case "new": case "novy":
                 {
                     string file = a.Pos(0, "soubor");
@@ -363,6 +364,34 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>Converts every image in a folder (and in .zip) and writes the result under the output folder; never overwrites.</summary>
+    public static int ConvertFolder(string source, string output, string extension)
+    {
+        if (!extension.StartsWith(".")) extension = "." + extension;
+        if (!Directory.Exists(source)) throw new ArgumentException($"Složka {source} neexistuje.");
+        Ui.Title($"Převod složky {source} → {output} ({extension})");
+        Program.Busy = true;
+        List<AtariFloppy.Core.App.ConvertResult> results;
+        try
+        {
+            results = AtariFloppy.Core.App.FolderConvert.Run(source, output, extension, r =>
+            {
+                switch (r.Status)
+                {
+                    case AtariFloppy.Core.App.ConvertStatus.Ok: Ui.Ok(r.Message); break;
+                    case AtariFloppy.Core.App.ConvertStatus.Skipped: Ui.Warn($"Přeskočeno: {r.Name} — {r.Message}"); break;
+                    default: Ui.Error($"Chyba: {r.Name} — {r.Message}"); break;
+                }
+            }, cancel: Program.Cancel.Token);
+        }
+        finally { Program.Busy = false; }
+        int ok = results.Count(r => r.Status == AtariFloppy.Core.App.ConvertStatus.Ok);
+        int skipped = results.Count(r => r.Status == AtariFloppy.Core.App.ConvertStatus.Skipped);
+        int failed = results.Count(r => r.Status == AtariFloppy.Core.App.ConvertStatus.Failed);
+        Ui.Dim($"Převedeno: {ok}, přeskočeno: {skipped}, chyb: {failed}.");
+        return failed > 0 ? 1 : 0;
+    }
+
     public static int Compare(string firstPath, string secondPath)
     {
         string firstName = Path.GetFileName(firstPath), secondName = Path.GetFileName(secondPath);
@@ -528,6 +557,8 @@ Bez parametrů se spustí jednoduché menu.
   dtk check <obraz> [--repair]       kontrola obrazu, oprava do nového souboru
   dtk formats                        přehled 3,5"" formátů různých počítačů
   dtk convert <vstup> <výstup>       převod mezi .ST, .MSA, .DIM, .IMD, .IMG a .ADF
+  dtk convert-folder <zdroj> <cíl> <.st|.msa|.dim|.imd>
+                                     převede všechny obrazy ve složce (i v podsložkách a .zip), nic nepřepisuje
   dtk compare <obraz1> <obraz2>      porovná dva obrazy po sektorech (liší-li se, vrací 5)
   dtk new <soubor> [--geometry 80x2x9] [--hybrid|--atari|--pc] [--label JMENO]
                                          vytvoří prázdný image

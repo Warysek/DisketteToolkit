@@ -65,6 +65,7 @@ internal sealed class Jobs
     /// <param name="autoExtension">Příponu vybrat podle přečtené diskety (rychlá záloha: .st / .adf / .img).</param>
     public string ReadDisk(DetectedDrive d, string output, SideMode sides, bool autoExtension = false)
     {
+        if (WriteProtectTip.TakeOnce() is string tip) Dim(tip);
         if (d.Kind == DriveKind.Greaseweazle) return GwRead(d, output, autoExtension);
         Title(Tr.F("Záloha diskety z {0} do {1}", d.Id, Path.GetFileName(output)));
         using var dev = _h.Factory.OpenForRead(d, write: false);
@@ -1084,6 +1085,25 @@ internal sealed class Jobs
         P(files.Count, files.Count, "");
         Info(Tr.F("Zkontrolováno obrazů: {0} — v pořádku {1}, s problémy {2}, nejde načíst {3}, nezkontrolováno {4}.", ok + bad + unreadable + skipped, ok, bad, unreadable, skipped));
         if (bad > 0) Dim(Tr.T("Obraz s problémy oprav přes Kontrola a oprava obrazu — opravená kopie vznikne vedle něj, původní zůstane."));
+    }
+
+    /// <summary>Converts all images in a folder (and in .zip) to one format; logs OK / skipped / error per image and a summary.</summary>
+    public void ConvertFolder(string source, string output, string extension)
+    {
+        Title(Tr.F("Převod složky: {0} → {1} ({2})", source, output, extension));
+        var results = FolderConvert.Run(source, output, extension, r =>
+        {
+            switch (r.Status)
+            {
+                case ConvertStatus.Ok: Ok(r.Message); break;
+                case ConvertStatus.Skipped: Warn(Tr.F("Přeskočeno: {0} — {1}", r.Name, r.Message)); break;
+                default: Err(Tr.F("Chyba: {0} — {1}", r.Name, r.Message)); break;
+            }
+        }, (done, total, name) => P(done, total, name), Ct);
+        if (results.Count == 0) { Warn(Tr.T("Ve složce nejsou žádné obrazy disket.")); return; }
+        Info(Tr.F("Převedeno: {0}, přeskočeno: {1}, chyb: {2}. Výsledek je ve složce {3}",
+                  results.Count(r => r.Status == ConvertStatus.Ok), results.Count(r => r.Status == ConvertStatus.Skipped),
+                  results.Count(r => r.Status == ConvertStatus.Failed), output));
     }
 
     /// <summary>Obrazy na USB flashku pro Gotek (FlashFloppy) — viz <see cref="Gotek.Copy"/>.</summary>
