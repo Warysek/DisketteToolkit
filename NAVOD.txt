@@ -1,4 +1,4 @@
-Diskette Toolkit 0.10
+Diskette Toolkit 0.11
 ======================
 
 Diskety a obrazy disket pro Atari ST a další 3,5" systémy ve Windows 10 / 11.
@@ -87,6 +87,86 @@ Co vyzkoušet v 0.6 (Sony USB-FDU):
   5. Přepni jazyk na English a zpět.
   Pošli mi prosím snímek obrazovky, hlavně kdyby něco vypadalo divně
   (velikost písma, oříznuté texty) — okno jsem ladil bez skutečných Windows.
+
+
+NOVÉ VE VERZI 0.11
+------------------
+Vyzkoušeno v simulaci a automatickými testy. NEOVĚŘENO na skutečném hardwaru: zápis .imd na
+disketu, „Ověřit disketu proti obrazu…“ a varování před špatným formátem při čtení skutečné diskety.
+„Spustit v emulátoru“ jsem nezkoušel se skutečně nainstalovaným Hatari ani WinUAE (zkoušelo se jen,
+jaké parametry se emulátoru předají; u WinUAE podle jeho dokumentace).
+
+ImageDisk (.imd)
+ • Formát .IMD (program ImageDisk) drží u každého sektoru jeho stav: normální, smazaná značka dat,
+   chyba dat, nedostupný. Díky tomu přežije i poškozená nebo chráněná disketa tak, jak je.
+ • Otevřít obraz… otevře .imd (i zabalený ve .zip). Komentář z .imd je pod „Text v archivu“; sektory,
+   které nejsou normální, program vypíše jako upozornění. Stopy s jiným rozložením než ostatní
+   (smíšená hustota, jiný počet nebo velikost sektorů) jmenuje a jejich data v obrazu nejsou.
+ • Uložit jako .imd jde z libovolného obrazu, ze zálohy i ze záchrany: v „Uložit jako typ“ zvol
+   ImageDisk (*.imd) (Záloha do obrazu, Převést formát…; v příkazové řádce dtk convert hra.st hra.imd).
+   Sektory, které se nepřečetly, se uloží jako „nedostupné“, ne jako nuly. Formát IMD nemá režim
+   2,88 MB, takový obraz do něj uložit nejde.
+ • Zapsat obraz na disketu: .imd se zapíše jako každý jiný obraz. PC řadič ale neumí zapsat chybu
+   dat ani smazanou značku, takže se takové sektory zapíšou jako normální; výpis to řekne.
+ • Formát .IMD vymyslel a ImageDisk napsal Dave Dunfield — dunfield.classiccmp.org (poděkování je
+   i v okně O programu). Popis formátu je volně k použití; kód v Diskette Toolkit je vlastní.
+ • Ještě neumím: při převodu .imd na .imd se komentář ztratí a některé cesty uložení (oprava obrazu,
+   úpravy souborů, záloha při zápisovém testu) ukládají vadné sektory jako nuly. TD0 (Teledisk) ne.
+
+Podívat se dovnitř diskety
+ • Otevřít obraz… → tlačítko „Sektory…“ (u každého obrazu kromě .scp) otevře prohlížeč se třemi
+   záložkami. Je-li v seznamu vybraný soubor, je zvýrazněný na mapě.
+   – Sektor: hexadecimální výpis a text (16 bajtů na řádek). Políčka Stopa, Strana, Sektor a LBA
+     a tlačítka ◀ ▶ pro pohyb; „Patří k“ říká, čí je sektor (boot sektor, FAT, kořenový adresář,
+     soubor s cestou, volné místo). „Další sektor souboru“ jde podle řetězu ve FAT. Hledat jde text
+     (na velikosti písmen nezáleží) i bajty hexadecimálně (třeba 4E 71) v celém obrazu včetně volného
+     místa; nález může přesahovat hranici sektoru. „Najít další“ po konci začne od začátku.
+   – Mapa: jedno políčko na sektor, barevně volné / soubor / složka / systém / vadný / propojené
+     soubory (cross-linked) / využité, ale bez souboru; vybraný soubor žlutě. Po najetí myší se
+     ukáže, čí sektor to je, kliknutí soubor zvýrazní a skočí na sektor. U obrazu bez FAT je všechno
+     „neznámé“.
+   – Čitelný text: řetězce z ASCII znaků dlouhé aspoň 6 znaků se sektorem, pozicí a vlastníkem –
+     i když souborový systém nepoznám. Dvojklik skočí na místo. Zobrazí se nejvýš 20 000 řetězců.
+ • Skryté a systémové soubory FAT jsou v seznamu souborů označené ve sloupci „Poznámka“.
+ • Okno jsem zatím neviděl na obrazovce — napiš mi, jestli se vejde (je vysoké 790 bodů).
+
+Porovnání a kontrola
+ • Otevřít obraz… → „Porovnat s…“ → vyber druhý obraz: okno „Porovnání obrazů“ ukáže, jestli jsou
+   shodné, kolik sektorů se liší (stopa, strana, sektor, LBA, stav a soubor, kterému patří) a kterých
+   souborů se to týká. Dvojklik na řádek otevře prohlížeč sektorů na tom místě. Obrazy s různou
+   geometrií se porovnají ve společné části podle stopy, strany a sektoru; obrazy s různou velikostí
+   sektoru ne. Sektor, který chybí v obou obrazech (.imd „nedostupný“), se počítá jako shodný.
+   Příkazová řádka: dtk compare a.st b.st (nebo porovnej); návratový kód 0 = shodné, 5 = liší se.
+ • Ověřit disketu proti obrazu… (pod „Zapsat obraz na disketu“): přečte disketu a porovná ji
+   s obrazem. Nic nezapisuje. Každý sektor je buď stejný, jiný, nečitelný na disketě, nebo v obrazu
+   nemá data. Průběh je v mapě, výsledek ve výpisu a v okně „Ověření diskety proti obrazu“. Hodí se
+   po zápisu: potvrdí, že disketa odpovídá obrazu. (Volba ověření při zápisu zůstává, jak byla.)
+ • Varování před špatným formátem: při čtení se porovná boot sektor se čteným formátem. Když má
+   disketa asi jiný formát (např. 10 sektorů na stopě místo 9, dvě strany čtené jako jedna, víc stop,
+   než se čte), program napíše, který formát je nejspíš správný (třeba 80 stop × 2 strany × 10
+   sektorů), a že by se jinak ztratila data. Boot sektor, který není platný (Amiga, nesmysl),
+   varování nedá. Sektory navíc na stopě, o kterých boot sektor nic neříká, se zatím nepoznají.
+
+Pomocníci pro Atari
+ • Spustit v emulátoru: Nastavení → Emulátory → vyplň cestu k Hatari (Atari ST) a/nebo WinUAE
+   (Amiga). Pak má okno obrazu tlačítko „Spustit v emulátoru“, které obraz vloží do mechaniky A:
+   (.st, .msa, .dim a Atari FAT disky do Hatari; .adf, .dms a AmigaDOS disky do WinUAE). Obrazy ze
+   .zip a ve formátu, který emulátor nečte (.imd, .dms, .img…), se nejdřív zkopírují jako .st nebo
+   .adf do dočasné složky. Když cesta není vyplněná, tlačítko řekne, kde se nastavuje.
+ • Převést složku obrazů… (OBRAZY DISKET, vedle Kontroly složky obrazů…): vyber složku s obrazy,
+   cílový formát (.st, .msa, .dim, .imd) a kam uložit (prázdné = nová složka „converted“ vedle
+   zdrojové). Převedou se i obrazy v podsložkách a v archivech .zip, cesty zůstanou, nic se nepřepíše
+   (existující soubor dostane „ (2)“). Obrazy, které se do cílového formátu uložit nedají (např.
+   .scp), se přeskočí a výpis řekne proč; jeden vadný obraz ostatní nezastaví. Cílová složka nesmí
+   být zdrojová. Příkazová řádka: dtk convert-folder zdroj cil .msa (nebo preved-slozku).
+ • Obnovit v obrazu…: u obrazu FAT, který jde upravovat, vyber v seznamu jeden smazaný soubor (šedě)
+   → „Obnovit v obrazu…“ → napiš ztracené první písmeno jména. Program zkontroluje, že clustery
+   souboru jsou pořád volné a jdou za sebou od počátku, že jeho složka ještě existuje a jméno je
+   volné; teprve potom složí řetěz ve FAT (ve všech kopiích) a vrátí záznam v adresáři. Při odmítnutí
+   se obraz nezmění. Před uložením vznikne obvyklá kopie „(před úpravou)“. Roztříštěný soubor se
+   takto obnovit nedá; použij Zachránit soubory…
+ • Tip na ochranu proti zápisu: při čtení diskety nebo rychlé záloze se jednou za běh programu
+   šedě ve výpisu objeví tip zavřít u cenné diskety okénko ochrany proti zápisu.
 
 
 NOVÉ VE VERZI 0.10
@@ -403,7 +483,9 @@ Příkazy:
   .\dtk formats                        přehled 3,5" formátů různých počítačů
   .\dtk profiles A:                    formáty všech systémů — co jde s vloženou disketou a proč ne
   .\dtk format A: --profile mac-hfs    naformátuje pro jiný systém (msx, mac-hfs, pcw, minix, ext2 …)
-  .\dtk convert hra.msa hra.st         převod ST / MSA / DIM / IMG / ADF
+  .\dtk convert hra.msa hra.st         převod ST / MSA / DIM / IMG / ADF / IMD
+  .\dtk convert-folder slozka cil .msa převede všechny obrazy ve složce (i ve .zip)
+  .\dtk compare a.st b.st             porovná dva obrazy (kód 0 = shodné, 5 = liší se)
   .\dtk new prazdna.st                 prázdný image
   .\dtk new hry.adf --label "Hry"      prázdná Amiga disketa (.ADF) pro Gotek / WinUAE
   .\dtk format A: --profile amiga-crossdos   PC disketa, kterou přečte Amiga (CrossDOS)

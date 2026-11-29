@@ -394,6 +394,8 @@ One PR per step, in this order:
    (.st / .msa / .dim), 82 undelete a file inside the image (backup copy first), a "write-protect a valuable
    disk before a backup" tip (from the forum talk with Dave, 2026-11-12).
 5. **Release prep** — version, NAVOD changelog, README, tests.html NEW block; the release itself is Wary's.
+Status 2026-11-29: steps 1–4 done and squash-merged (PRs #43, #44, #45, #46); release prep PR in progress
+(version 0.11.0, NAVOD / README.txt / README.md, tests.html NEW block; the 0.10 groups moved to the Whole program tab).
 
 Next release 0.10 (chosen by Wary 2026-11-08: groups A + B + D of the "next version" options, plus 56).
 One PR per step, in this order; no hardware risk except where noted:

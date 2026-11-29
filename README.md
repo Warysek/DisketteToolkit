@@ -18,24 +18,31 @@ Try it without hardware: `DisketteToolkit.exe --demo` (simulated drives).
 
 See also: [Privacy](#privacy) · [Code signing policy](#code-signing-policy)
 
-## What's new in 0.10
+## What's new in 0.11
 
-- **Backup with a record**: every backup writes `<image>.log.txt` next to the image (date, drive, how it was read,
-  every unread sector and why, MD5 / SHA-1 / SHA-256); an incomplete backup gets `(INCOMPLETE)` in its file name and
-  is never saved under the normal name; one-click *Quick backup* into the backup folder; `gw …` commands in the log
-- **Images from the internet**: open images inside `.zip` without unpacking; Amiga `.dms` (Disk Masher) opens like
-  `.adf`, with the text in the archive and a warning about damaged tracks
-- **Gotek USB stick…**: copies images as `DSKA0000_name.st`…, converts .MSA/.DIM to .ST and .DMS to .ADF, writes
-  `FF.CFG` / `IMG.CFG` where needed and a printable slot list (FlashFloppy)
-- **Editing images** (FAT12: .st, .msa, .dim, .img): add files by drag and drop, delete files, recover deleted files,
-  *Rescue files…* saves everything readable into a folder, *Check a folder of images…* checks many images at once
-- **Report for forum**: one button copies your setup (program and Windows version, drives, controller,
-  Greaseweazle firmware, last result and log) to the clipboard, without your user or PC name
+- **ImageDisk (`.imd`)**: open `.imd` images (also inside `.zip`) with their comment under *Text in the archive* and a
+  warning for sectors that are not normal; save any image, backup or rescue as `.imd` (choose *ImageDisk* in the
+  save dialog) with unreadable sectors stored as *unavailable* instead of zeros; write `.imd` to a disk with
+  *Write image to disk*. The format is by Dave Dunfield, the author of ImageDisk (see [Thanks](#thanks))
+- **Look inside a disk**: *Sectors…* in the image window opens a hex and text viewer with search over the whole image
+  (also free space), *Next sector of the file*, a sector map where hovering shows which file owns a sector, and the
+  readable text in the image. Hidden and system files are marked in the *Note* column
+- **Compare and check**: *Compare with…* lists the sectors that differ between two images and the files they belong
+  to; *Verify disk against image…* reads a disk and compares it with an image, writing nothing; a warning names the
+  likely right format when the boot sector does not match what is being read (for example an Atari 10-sector disk)
+- **Atari helpers**: *Run in emulator* starts an image in Hatari or WinUAE (set the paths in *Settings → Emulators*);
+  *Convert a folder of images…* converts a whole folder, also `.zip` archives, to `.st`, `.msa`, `.dim` or `.imd`;
+  *Restore in image…* brings back a deleted file in a FAT image; a tip suggests write-protecting a valuable disk
+  before a backup. Command line: `dtk compare`, `dtk convert-folder`
 
 ![Image window — files, checksums, a deleted file that can be rescued](docs/screenshot-image.png)
 
-Verified in simulation and automatic tests. **Not verified on real hardware yet**: quick backup, the forum report's
-controller and Greaseweazle lines, a `.dms` written with Greaseweazle and booted on an Amiga, sticks on a real Gotek.
+Verified in simulation and automatic tests. **Not verified on real hardware yet**: writing `.imd` to a disk,
+*Verify disk against image…*, and the wrong-format warning on a real disk. *Run in emulator* was only tested up to
+the arguments handed to Hatari / WinUAE (the WinUAE form is from its documentation).
+
+0.10 added the backup record, `.zip` and Amiga `.dms` images, the Gotek USB stick wizard, editing images and the
+*Report for forum* button — see the [0.10 release](../../releases).
 
 ## What's new in 0.9.1
 
@@ -90,6 +97,7 @@ The program downloads gw.exe and fdrawcmd.sys itself when you need them.
 - Format profiles for Atari, PC, MSX, Mac HFS, Amiga CrossDOS, Amstrad PCW, MINIX, ext2
 - Batch backup: a box of disks one after another into numbered images (disk-001.st, disk-002.st…)
 - Drag an image file onto the window to open it; images inside .zip and Amiga .dms open directly
+- ImageDisk `.imd` images: open, save any backup as `.imd` with per-sector status (unreadable sectors stay marked), write to a disk
 - Gotek USB stick wizard (FlashFloppy): numbered images, format conversion, FF.CFG / IMG.CFG, slot list
 - Drive diagnostics (internal drive + fdrawcmd.sys, Greaseweazle): speed with wobble and a live gauge for adjusting, sensor check, head moves and cleaning, repeated track read (dirty head vs. damaged disk), track layout listing (fdrawcmd.sys), warm-up and step accuracy tests, flux histogram and USB bandwidth test (Greaseweazle)
 - Rescue a bad disk: many retries per unreadable sector, continue in another drive (only the missing sectors are read), advice whether another drive can still help, experimental bit voting from bad reads (fdrawcmd.sys); rescue sectors from saved Greaseweazle flux (.scp) with an own MFM decoder, combining captures from several drives
@@ -99,7 +107,10 @@ The program downloads gw.exe and fdrawcmd.sys itself when you need them.
 - FAT12 check and safe repair (backup first, only changed sectors written, repairs of images go to a copy)
 - Boot disks: FreeDOS, MS-DOS from your own Windows (`diskcopy.dll`), Amiga bootblock, Atari AUTO folder, RawWrite
 - Image tools: open and extract files, add and delete files (FAT12), recover deleted files, save everything readable
-  into a folder, check/repair, check a whole folder of images, convert, create blank images
+  into a folder, check/repair, check a whole folder of images, convert, create blank images, convert a whole folder,
+  restore a deleted file in place, run an image in Hatari / WinUAE
+- Look inside an image: hex and text sector viewer with search, sector map with file owners, readable text
+- Compare two images, verify a disk against an image (read-only), wrong-format warning from the boot sector
 - *Report for forum*: a plain-text summary of your setup for bug reports, with personal data removed
 - Czech and English UI; add a language with a `xx.lang` file (Settings → *Create a template for a new language*)
 - Command line: `dtk.exe` (Czech only for now)
