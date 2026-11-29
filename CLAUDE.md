@@ -376,6 +376,25 @@ DTK is written by Claude. Not taken: write splice detection, playing tracks as s
 88. **Whole-disk picture** — both sides drawn as circles (tracks, sectors, bad spots, protections), saved as an
     image for forums and archives. Cosmetic, low priority, group 11.
 
+Next release 0.11 (chosen by Wary 2026-11-29: groups A + B + C of the "next version" options).
+Hardware feedback on 0.9 diagnostics and 0.10 quick backup is still missing, so 0.11 is mostly work that can be
+checked without a drive; reading bad disks (group 3) and Greaseweazle flux first (group 4) wait for 0.12.
+One PR per step, in this order:
+1. **A: ImageDisk** — 62: open .imd in the image window (files, checksums, per-sector status in the sector
+   map), save any image or a read as .imd (bad / deleted sectors stay marked instead of zero-filled), write
+   .imd to a disk (test on hardware). Credit Dave Dunfield (About window, README, NAVOD). TD0 (Teledisk) only if
+   it stays small. Test with the Atari ST images in `..\imagedisk\images-atarist\` locally and with images
+   DTK writes itself in CI (never his images in the repo).
+2. **B1: Look inside a disk** — 33 sector viewer (hex + text) with search over the whole disk incl. free space,
+   file map / cluster map (hover = which file, free / used / bad / cross-linked), 83 hidden files marked in the
+   file list, 67 readable text from an unknown image.
+3. **B2: Compare and check** — 31 compare two images (differing sectors and their files), 41 verify a disk
+   against an image (one click after a write; test on hardware), 44 wrong-format warning.
+4. **C: Atari helpers** — 81 run in an emulator (Hatari / WinUAE path in settings), 80 batch convert a folder
+   (.st / .msa / .dim), 82 undelete a file inside the image (backup copy first), a "write-protect a valuable
+   disk before a backup" tip (from the forum talk with Dave, 2026-11-12).
+5. **Release prep** — version, NAVOD changelog, README, tests.html NEW block; the release itself is Wary's.
+
 Next release 0.10 (chosen by Wary 2026-11-08: groups A + B + D of the "next version" options, plus 56).
 One PR per step, in this order; no hardware risk except where noted:
 1. **Backup with a record** — 4 one-click quick backup, 16 archive log next to each backup, 12 checksums
