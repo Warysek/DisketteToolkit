@@ -92,7 +92,7 @@ Co vyzkoušet v 0.6 (Sony USB-FDU):
 NOVÉ VE VERZI 0.11
 ------------------
 Vyzkoušeno v simulaci a automatickými testy. NEOVĚŘENO na skutečném hardwaru: zápis .imd na
-disketu, „Ověřit disketu proti obrazu…“ a varování před špatným formátem při čtení skutečné diskety.
+disketu, „Ověřit proti obrazu…“ a varování před špatným formátem při čtení skutečné diskety.
 „Spustit v emulátoru“ jsem nezkoušel se skutečně nainstalovaným Hatari ani WinUAE (zkoušelo se jen,
 jaké parametry se emulátoru předají; u WinUAE podle jeho dokumentace).
 
@@ -137,7 +137,7 @@ Porovnání a kontrola
    geometrií se porovnají ve společné části podle stopy, strany a sektoru; obrazy s různou velikostí
    sektoru ne. Sektor, který chybí v obou obrazech (.imd „nedostupný“), se počítá jako shodný.
    Příkazová řádka: dtk compare a.st b.st (nebo porovnej); návratový kód 0 = shodné, 5 = liší se.
- • Ověřit disketu proti obrazu… (pod „Zapsat obraz na disketu“): přečte disketu a porovná ji
+ • Ověřit proti obrazu… (pod „Zapsat obraz na disketu“): přečte disketu a porovná ji
    s obrazem. Nic nezapisuje. Každý sektor je buď stejný, jiný, nečitelný na disketě, nebo v obrazu
    nemá data. Průběh je v mapě, výsledek ve výpisu a v okně „Ověření diskety proti obrazu“. Hodí se
    po zápisu: potvrdí, že disketa odpovídá obrazu. (Volba ověření při zápisu zůstává, jak byla.)

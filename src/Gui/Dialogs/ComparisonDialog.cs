@@ -42,7 +42,7 @@ internal sealed class ComparisonDialog : DialogBase
         }
         layout.Controls.Add(top, 0, 0);
 
-        _list.Columns.Add(Tr.T("Stopa"), 50, HorizontalAlignment.Right);
+        _list.Columns.Add(Tr.T("Stopa"), 60, HorizontalAlignment.Right);
         _list.Columns.Add(Tr.T("Strana"), 55, HorizontalAlignment.Right);
         _list.Columns.Add(Tr.T("Sektor"), 55, HorizontalAlignment.Right);
         _list.Columns.Add("LBA", 60, HorizontalAlignment.Right);

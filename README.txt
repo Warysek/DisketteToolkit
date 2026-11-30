@@ -94,7 +94,7 @@ a sector map (hover = which file owns the sector, selected file in yellow) and t
 in the image. Hidden and system files are marked in the Note column.
 
 Compare and check: "Compare with..." lists the sectors that differ between two images and the
-files they belong to (command line: dtk compare a b). "Verify disk against image..." (below
+files they belong to (command line: dtk compare a b). "Verify against image..." (below
 Write image to disk) reads the disk and compares it with an image; it writes nothing. When the
 boot sector disagrees with the format being read (e.g. an Atari 10-sector disk read as 9
 sectors) the program names the likely right format and warns that data would be lost.
@@ -107,7 +107,7 @@ deleted file in a FAT image (you give the lost first letter; the clusters must s
 a copy of the image is made first). A tip about write-protecting a valuable disk appears in the
 log once per run.
 
-Not verified on real hardware yet: writing .imd to a disk, "Verify disk against image...", the
+Not verified on real hardware yet: writing .imd to a disk, "Verify against image...", the
 wrong-format warning on a real disk. "Run in emulator" was tested only up to the arguments given
 to Hatari / WinUAE.
 
