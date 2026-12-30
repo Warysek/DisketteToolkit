@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using AtariFloppy.Core;
@@ -145,7 +146,7 @@ internal static class GwCommands
         if (mode == WriteTestMode.PreserveData && !Ui.Confirm("Test s obnovou přepíše celou disketu stejným obsahem. Před zápisem uložím zálohu diskety. Pokračovat?")) return 1;
 
         var fmt = ChooseFormat(gw, profileId);
-        var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
+        var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token, mode == WriteTestMode.Destructive ? GwRetry.WhenMostWasRead : GwRetry.WhenSomethingWasRead));
         if (saveImage != null) CheckCommand.SaveContents(r.Image, r.Map, saveImage);
         ShowRead(r);
 
@@ -232,6 +233,26 @@ internal static class GwCommands
                 .Where(l => !l.StartsWith("***") && l.Trim().Length > 0).Take(12).ToList();
             foreach (var l in lines) Ui.Dim("    " + l);
         }
-        catch (Exception e) { Ui.Warn("  gw info selhalo: " + e.Message); }
+        catch (Exception e) { Ui.Warn("  gw info selhalo: " + e.Message); return; }
+        PrintDriveLetter(tool, d.Port);
+    }
+
+    /// <summary>Tells which drive letter answers, so that the user does not have to guess between A and B.</summary>
+    private static void PrintDriveLetter(GwTool tool, string? port)
+    {
+        var letters = new[] { "A", "B" }.Union(new[] { Backends.GwDrive }).ToList();
+        List<string> answering;
+        try { answering = GwSession.AnsweringDrives(tool, port, letters, Program.Cancel.Token); }
+        catch (OperationException e) { Ui.Warn("  Písmeno mechaniky nejde zjistit: " + e.Message); return; }
+        if (answering.Count == 0)
+        {
+            Ui.Warn($"  Mechanika neodpovídá na žádném písmenu ({string.Join(", ", letters)}). Zkontroluj její napájení a plochý kabel.");
+            return;
+        }
+        Ui.Field("Mechanika", "odpovídá na " + string.Join(", ", answering));
+        if (!answering.Contains(Backends.GwDrive))
+        {
+            Ui.Warn($"  Nastavená je {Backends.GwDrive}. Přidávej k příkazům --gw-drive {answering[0]}; v okně programu ji změníš v Nastavení.");
+        }
     }
 }

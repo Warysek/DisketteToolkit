@@ -286,12 +286,13 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
         return hasFiles;
     }
 
-    /// <summary>Note column text for a FAT entry: hidden and system files are marked.</summary>
+    /// <summary>Note column text for a FAT entry: hidden and system files are marked, a long name is shown in full.</summary>
     private static string AttributesText(FatEntry entry)
     {
         var marks = new List<string>();
         if (entry.IsHidden) marks.Add(Tr.T("skrytý"));
         if (entry.IsSystem) marks.Add(Tr.T("systémový"));
+        if (entry.HasLongName) marks.Add(Tr.F("celé jméno: {0}", entry.LongName));
         return string.Join(", ", marks);
     }
 

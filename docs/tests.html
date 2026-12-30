@@ -116,7 +116,7 @@ kbd{font:inherit;font-size:13px;background:var(--chip);border-radius:4px;padding
 
 <script id="saved" type="application/json">null</script>
 <script>
-const VERSION = "0.11.0";
+const VERSION = "0.11.1";
 const SRC = "<!doctype html>\n" + document.documentElement.outerHTML;
 
 const UI = {
@@ -206,7 +206,15 @@ const NEW = [
   ["nodisk",1,["gw"],"Prázdná mechanika a špatné písmeno","Spusť zálohu bez vložené diskety; pak v Nastavení zvol druhé písmeno mechaniky (A/B) a zkus to znovu.","Bez diskety program radí zkontrolovat vložení diskety, při špatném písmenu radí změnit A/B, napájení a kabel.",
    "Empty drive and wrong letter","Start a backup with no disk inserted; then choose the other drive letter (A/B) in Settings and try again.","Without a disk the program advises to check the disk, with the wrong letter it advises to check A/B, the power and the cable."],
   ["wtest",1,["gw"],"Zápisový test s vadnou stopou","Test povrchu → zápisový test, který smaže data, na disketě s vadným místem (<b>obsah zmizí</b>).","Test po vadné stopě pokračuje, na konci vypíše všechny vadné stopy a známku C. Na zdravé disketě známka A.",
-   "Write test with a bad track","Surface test → the write test that erases data, on a disk with a bad spot (<b>the contents are lost</b>).","The test goes on after a bad track and at the end lists all bad tracks and the grade C. A healthy disk gets the grade A."]]}
+   "Write test with a bad track","Surface test → the write test that erases data, on a disk with a bad spot (<b>the contents are lost</b>).","The test goes on after a bad track and at the end lists all bad tracks and the grade C. A healthy disk gets the grade A."],
+  ["weak",1,["gw"],"Slabá místa po sektorech","<kbd>Záloha do obrazu</kbd> diskety, která má pár vadných míst.","Po prvním čtení se program vrátí jen ke stopám, kde něco chybělo („Znovu čtu stopu…“). Žluté (slabé) jsou jen jednotlivé sektory, ne celé stopy.",
+   "Weak spots by sector","<kbd>Back up to image</kbd> of a disk with a few bad spots.","After the first read the program returns only to the tracks where something was missing (“Reading again track…”). Only single sectors are yellow (weak), not whole tracks."],
+  ["empty",0,["gw"],"Disketa, ze které nejde nic přečíst","Test povrchu → zápisový test, který smaže data, na nenaformátované nebo úplně nečitelné disketě.","Formát se nepozná a nic se nezapíše. V příkazové řádce s <kbd>--profile pc-hd</kbd> proběhne jen jedno čtení bez opakování a pak zápis.",
+   "A disk that cannot be read at all","Surface test → the write test that erases data, on an unformatted or completely unreadable disk.","The format is not recognised and nothing is written. On the command line with <kbd>--profile pc-hd</kbd> there is just one read without retries, then the writing."],
+  ["letter",0,["gw"],"Písmeno mechaniky","V příkazové řádce spusť <kbd>dtk detect</kbd>.","Ukáže písmeno, na kterém mechanika odpovídá (A nebo B). <b>Napiš, jestli sedí.</b>",
+   "Drive letter","Run <kbd>dtk detect</kbd> on the command line.","It shows the letter the drive answers on (A or B). <b>Write whether it is right.</b>"],
+  ["names",0,null,"Jména s diakritikou","<kbd>Otevřít obraz…</kbd> → obraz diskety z Windows, na které je soubor s dlouhým jménem → rozbal ho.","Rozbalený soubor má celé jméno i s háčky a čárkami; v seznamu je ve sloupci Poznámka.",
+   "Accented file names","<kbd>Open image…</kbd> → an image of a Windows disk with a long file name → extract it.","The extracted file has its full name including accents; the list shows it in the Note column."]]}
 ];
 
 const ALL = [

@@ -27,7 +27,6 @@ public sealed class GwOutput
     private static readonly Regex VerifyFailRx = new(@"Failed to verify Track (\d+)\.(\d+)", RegexOptions.Compiled);
 
     public List<GwTrackRead> Reads { get; } = new();
-    public HashSet<(int cyl, int head)> RetriedTracks { get; } = new();
     public HashSet<(int cyl, int head)> GaveUp { get; } = new();
     public HashSet<(int cyl, int head)> Written { get; } = new();
     public HashSet<(int cyl, int head)> VerifyRetries { get; } = new();
@@ -78,7 +77,6 @@ public sealed class GwOutput
             var r = new GwTrackRead(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), m.Groups[3].Value,
                                     int.Parse(m.Groups[4].Value), int.Parse(m.Groups[5].Value), m.Groups[6].Value.Contains("Retry #"));
             Reads.Add(r);
-            if (r.IsRetry) RetriedTracks.Add((r.Cyl, r.Head));
             return (r.Cyl, r.Head);
         }
         if ((m = RawRx.Match(line)).Success)
@@ -140,17 +138,6 @@ public sealed class GwOutput
         return m.Success;
     }
 
-    /// <summary>
-    /// How many sectors of a track only a repeated read found. gw prints just the counts, not which sectors they were.
-    /// </summary>
-    private int SectorsFoundByRetry(int cyl, int head, int sectorsPerTrack, int stillMissing)
-    {
-        if (!RetriedTracks.Contains((cyl, head))) return 0;
-        var first = Reads.First(r => r.Cyl == cyl && r.Head == head);
-        int missingAtFirst = first.Total > 0 ? first.Total - first.Found : sectorsPerTrack;
-        return Math.Max(0, missingAtFirst - stillMissing);
-    }
-
     /// <summary>Poslední (konečný) výsledek čtení každé stopy.</summary>
     public Dictionary<(int cyl, int head), GwTrackRead> FinalReads()
     {
@@ -160,45 +147,25 @@ public sealed class GwOutput
     }
 
     /// <summary>
-    /// Mapa povrchu ze souhrnu gw. „Slabé“ jsou sektory stop, kde opakované čtení opravdu něco přidalo — když na
-    /// stopě chybí pořád totéž, co napoprvé, jsou její ostatní sektory v pořádku.
+    /// Mapa povrchu ze souhrnu gw: přečtené a chybějící sektory. Které se povedly až opakovaně, gw neříká —
+    /// slabé sektory pozná <see cref="GwSession.Read"/> porovnáním dvou průchodů.
     /// </summary>
-    public SurfaceMap BuildMap(DiskGeometry g, int firstCylinder = 0)
+    public SurfaceMap BuildMap(GwFormat format)
     {
-        var map = new SurfaceMap(g);
+        var map = new SurfaceMap(format.Geometry);
         var final = FinalReads();
-        for (int c = 0; c < g.Tracks; c++)
-            for (int h = 0; h < g.Sides; h++)
-            {
-                for (int s = 0; s < g.SectorsPerTrack; s++)
-                {
-                    long lba = g.Lba(c, h, s);
-                    int cyl = firstCylinder + c;
-                    SectorStatus st;
-                    int col = SummaryCyls.IndexOf(cyl);
-                    if (Summary.TryGetValue((h, s), out var row) && col >= 0 && col < row.Length)
-                        st = row[col] == '.' ? SectorStatus.Ok : row[col] == 'X' ? SectorStatus.Bad : SectorStatus.NotTested;
-                    else if (final.TryGetValue((cyl, h), out var r))
-                        st = r.Total > 0 && r.Found == r.Total ? SectorStatus.Ok : r.Found == 0 ? SectorStatus.Bad : SectorStatus.NotTested;
-                    else st = SectorStatus.NotTested;
-                    map[lba] = st;
-                    if (st == SectorStatus.Bad) map.Reasons[lba] = I18n.Tr.T("Greaseweazle sektor nenašel ani nedekódoval (chybí, nebo je poškozený)");
-                }
-                MarkWeakSectors(map, c, h, firstCylinder + c);
-            }
-        return map;
-    }
-
-    private void MarkWeakSectors(SurfaceMap map, int track, int head, int cyl)
-    {
-        int sectorsPerTrack = map.Geometry.SectorsPerTrack;
-        var sectors = Enumerable.Range(0, sectorsPerTrack).Select(s => map.Geometry.Lba(track, head, s)).ToList();
-        int foundByRetry = SectorsFoundByRetry(cyl, head, sectorsPerTrack, sectors.Count(lba => map[lba] != SectorStatus.Ok));
-        if (foundByRetry == 0) return;
-        foreach (long lba in sectors.Where(lba => map[lba] == SectorStatus.Ok))
+        foreach (var (cyl, head, sector, lba) in format.Sectors())
         {
-            map[lba] = SectorStatus.Weak;
-            map.Reasons[lba] = I18n.Tr.F("až opakované čtení stopy našlo {0} z jejích {1} sektorů; které to byly, gw neříká", foundByRetry, sectorsPerTrack);
+            SectorStatus status;
+            int column = SummaryCyls.IndexOf(cyl);
+            if (Summary.TryGetValue((head, sector), out var row) && column >= 0 && column < row.Length)
+                status = row[column] == '.' ? SectorStatus.Ok : row[column] == 'X' ? SectorStatus.Bad : SectorStatus.NotTested;
+            else if (final.TryGetValue((cyl, head), out var r))
+                status = r.Total > 0 && r.Found == r.Total ? SectorStatus.Ok : r.Found == 0 ? SectorStatus.Bad : SectorStatus.NotTested;
+            else status = SectorStatus.NotTested;
+            map[lba] = status;
+            if (status == SectorStatus.Bad) map.Reasons[lba] = I18n.Tr.T("Greaseweazle sektor nenašel ani nedekódoval (chybí, nebo je poškozený)");
         }
+        return map;
     }
 }

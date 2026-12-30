@@ -18,6 +18,26 @@ Try it without hardware: `DisketteToolkit.exe --demo` (simulated drives).
 
 See also: [Privacy](#privacy) · [Code signing policy](#code-signing-policy)
 
+## What's new in 0.11.1
+
+Fixes for problems found while testing 0.11 on real 1.44 MB disks with a Greaseweazle:
+- A disk that turns unevenly is no longer detected with a wrong number of sectors (18 sectors were read as 26, and
+  every sector was then reported as unreadable)
+- Reading through a Greaseweazle takes two passes: the whole disk once, then only the tracks with missing sectors.
+  Only the sectors that needed the second pass are marked as weak, not the whole track
+- When not a single sector can be read, the program skips the long retries and says what to try
+- The write test goes on after a bad track and grades the whole disk; an error in the middle of writing or formatting
+  says that the disk is already partly overwritten
+- Extracted and rescued files keep their long names with accented letters; files with equal names no longer overwrite
+  each other
+- An image from which nothing was read is not called an empty disk, and DOS disks without the 55 AA mark are not
+  called Atari disks
+- A healthy Mac 400/800 KB disk is no longer reported as incomplete
+- Command line: `dtk detect` shows which drive letter (A or B) answers, `dtk read` marks an incomplete backup in its
+  name, and the disk map uses letters when the output goes to a file
+
+Verified by automatic tests, **not on real hardware yet**.
+
 ## What's new in 0.11
 
 - **ImageDisk (`.imd`)**: open `.imd` images (also inside `.zip`) with their comment under *Text in the archive* and a

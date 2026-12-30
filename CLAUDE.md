@@ -70,8 +70,8 @@ an internal drive + fdrawcmd.sys, and a Greaseweazle.
 ## Backlog (agreed with Wary, not started)
 Ideas taken from Ferriteweazle (github.com/hobbo91/Ferriteweazle) — do them after first real-hardware feedback
 with Greaseweazle:
-1. **Second pass over failed tracks** — after a whole read, go back only to tracks that failed all retries and
-   try again (often helps old disks once the head has "cleaned").
+1. **Second pass over failed tracks** — DONE in 0.11.1 (`GwSession.Read`): the first pass reads without retries, the
+   second one only cylinders with missing sectors, with retries; the difference tells the weak sectors.
 2. **Better Greaseweazle format detection** — read cylinder 0 (both sides) with every gw codec, keep formats
    that find all sectors and rank them by how well sector positions match; today `GwSession.Probe` only tries
    PC/Atari MFM, Amiga and Mac.

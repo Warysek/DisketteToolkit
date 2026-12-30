@@ -42,7 +42,7 @@ public static class FileRescue
 
         foreach (var e in fat.ListAll())
         {
-            string target = Target(folder, e.Path);
+            string target = Extractor.TargetPath(folder, e);
             try
             {
                 if (e.IsDirectory) { Directory.CreateDirectory(target); continue; }
@@ -72,7 +72,7 @@ public static class FileRescue
             if (!d.Recoverable) { r.Lost.Add(Tr.F("{0} ({1:N0} B) — místo už zabral jiný soubor", d.Path, d.Size)); continue; }
             try
             {
-                string saved = Save(Target(deletedFolder, d.Path), fat.ReadClusters(d.Clusters!, d.Size), d.Modified);
+                string saved = Save(Extractor.TargetPath(deletedFolder, d.Path), fat.ReadClusters(d.Clusters!, d.Size), d.Modified);
                 var notes = new List<string>();
                 if (!d.Contiguous) notes.Add(Tr.T("soubor mohl být roztříštěný — obsah nemusí sedět"));
                 int n = BadIn(d.Clusters!);
@@ -112,16 +112,11 @@ public static class FileRescue
         return sb.ToString();
     }
 
-    private static string Target(string folder, string fatPath) =>
-        Path.Combine(folder, Path.Combine(fatPath.Split('\\').Select(Extractor.SafeName).ToArray()));
-
     /// <summary>Uloží soubor; když už takový ve složce je (dvě položky stejného jména v poškozeném adresáři), přidá „ (2)“.</summary>
     private static string Save(string target, byte[] data, DateTime? modified)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        string path = target;
-        for (int n = 2; File.Exists(path); n++)
-            path = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileNameWithoutExtension(target) + $" ({n})" + Path.GetExtension(target));
+        string path = Extractor.FreeName(target, File.Exists);
         File.WriteAllBytes(path, data);
         if (modified != null) File.SetLastWriteTime(path, modified.Value);
         return path;

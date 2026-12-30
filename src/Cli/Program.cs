@@ -275,7 +275,8 @@ internal static class Program
                 string size = e.IsDirectory ? "<DIR>" : e.Size.ToString("N0").Replace(',', ' ');
                 string date = e.Modified?.ToString("yyyy-MM-dd HH:mm") ?? "";
                 Ui.Write("  " + (e.Path + (e.IsDirectory ? "\\" : "")).PadRight(40), e.IsDirectory ? ConsoleColor.Cyan : ConsoleColor.Gray);
-                Ui.Write($"{size,10}  {date}", ConsoleColor.DarkGray, true);
+                string longName = e.HasLongName ? "  " + e.LongPath : "";
+                Ui.Write($"{size,10}  {date}{longName}", ConsoleColor.DarkGray, true);
             }
             if (entries.Count == 0) Ui.Dim("  (prázdná disketa)");
         }

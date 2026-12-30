@@ -1,5 +1,5 @@
-Diskette Toolkit 0.11
-====================
+Diskette Toolkit 0.11.1
+======================
 
 Read, write, format and test floppy disks and disk images for the Atari ST and many
 other 3.5" systems (PC, MSX, Mac, Amiga, Amstrad PCW, MINIX, Linux, ...) on
@@ -78,6 +78,7 @@ use "Add files..." or drag files and folders from Explorer; "Delete" removes the
 files. Before the first change a copy of the original is saved as "name (before edit).st".
 Deleted files are listed in grey. "Rescue files..." saves everything readable, including
 deleted files that were not overwritten yet, into a new folder with a _rescue.txt report.
+Files get their long name when the disk has one (Windows disks), otherwise the 8.3 name.
 "Check a folder of images..." checks every image in a folder (subfolders and .zip files too)
 and lists the ones with problems.
 
