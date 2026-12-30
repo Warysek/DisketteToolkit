@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using AtariFloppy.Core.I18n;
@@ -33,12 +34,14 @@ public sealed record FsDetection(FsKind Kind, string Name, string UsedFor, strin
 
 public static class FileSystemDetector
 {
-    public static FsDetection Detect(byte[] d)
+    /// <param name="unreadableLbas">
+    /// Sectors that could not be read (the image holds a filler there); empty = all were read, null = not known.
+    /// </param>
+    public static FsDetection Detect(byte[] d, ICollection<long>? unreadableLbas = null)
     {
         if (d.Length < 2048) return new(FsKind.Unknown, Tr.T("neznámý"), Tr.T("Obraz je příliš malý."));
 
-        if (IsUniform(d))
-            return new(FsKind.Empty, Tr.T("prázdná / nenaformátovaná"), Tr.T("Celá disketa obsahuje stejný bajt (0x") + d[0].ToString("X2") + Tr.T(") — nic na ní není."));
+        if (IsUniform(d)) return DescribeUniform(d[0], unreadableLbas);
 
         // --- Amiga: "DOS" + typ na začátku bootbloku
         if (d[0] == 'D' && d[1] == 'O' && d[2] == 'S' && d[3] <= 7)
@@ -107,7 +110,7 @@ public static class FileSystemDetector
             if (d[0] == 0xEB && d[2] == 0x90 && Ascii(d, 3, 5) == "ATARI")
                 return new(FsKind.FatHybrid, "FAT12 hybrid (Atari + PC)",
                     Tr.T("Naformátováno tímto programem: PC boot sektor (čtou Windows) a unikátní Atari sériové číslo (TOS pozná výměnu disket)."), details);
-            if ((d[0] == 0xE9 && d[1] == 0x00 && d[2] == 0x4E) || d[0] == 0x60 || !bs.HasPcSignature)
+            if ((d[0] == 0xE9 && d[1] == 0x00 && d[2] == 0x4E) || d[0] == 0x60 || (!bs.HasPcSignature && !LooksLikePcWithoutSignature(d, bs)))
                 return new(FsKind.FatAtari, "Atari TOS (FAT12)",
                     Tr.T("Atari ST/STE/TT/Falcon (TOS/GEMDOS). Varianta FAT12 z MS-DOSu — Atari čte i PC diskety, Windows ale Atari disketu někdy odmítnou."), details);
             return new(FsKind.FatPc, "MS-DOS / Windows (FAT12)",
@@ -121,6 +124,27 @@ public static class FileSystemDetector
         return new(FsKind.Unknown, Tr.T("neznámý"),
             Tr.T("Souborový systém jsem nepoznal. Může jít o hru s vlastním formátem, CP/M (Amstrad PCW), disketu pro hudební nástroj nebo poškozený boot sektor. Kontrolovat se dá jen povrch."));
     }
+
+    /// <summary>The same byte everywhere: an empty disk, or only the filler of sectors that were never read.</summary>
+    private static FsDetection DescribeUniform(byte value, ICollection<long>? unreadableLbas)
+    {
+        if (unreadableLbas is { Count: > 0 })
+        {
+            return new(FsKind.Unknown, Tr.T("obsah nejde určit"),
+                Tr.F("Nepřečtených sektorů: {0}. V tom, co se přečetlo, žádná data nejsou, ale disketa prázdná být nemusí — nevyhazuj ji podle tohoto výsledku.", unreadableLbas.Count));
+        }
+        string content = Tr.F("Celý obraz obsahuje stejný bajt (0x{0:X2}).", value);
+        return unreadableLbas != null
+            ? new(FsKind.Empty, Tr.T("prázdná / nenaformátovaná"), content + " " + Tr.T("Na disketě nic není."))
+            : new(FsKind.Empty, Tr.T("prázdná, nebo nepřečtená"), content + " " + Tr.T("Buď na disketě nic není, nebo se z ní nic nepřečetlo — to z tohoto souboru nejde poznat."));
+    }
+
+    /// <summary>
+    /// Some DOS formatting programs (OEM name "Jumbo") leave out the 55 AA signature. The PC jump alone is not
+    /// enough, because Atari formatting programs write it too, so ask for an HD layout or the "FAT12" text as well.
+    /// </summary>
+    private static bool LooksLikePcWithoutSignature(byte[] d, BootSector bootSector) =>
+        d[0] == 0xEB && d[2] == 0x90 && (bootSector.SectorsPerTrack is 15 or 18 || Ascii(d, 0x36, 5) == "FAT12");
 
     private static bool IsMinix(int m) => m is 0x137F or 0x138F or 0x2468 or 0x2478;
 

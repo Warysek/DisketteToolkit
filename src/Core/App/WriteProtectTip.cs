@@ -16,7 +16,7 @@ public static class WriteProtectTip
             if (_shown) return null;
             _shown = true;
         }
-        return Tr.T("Tip: cenné disketě před zálohou zavři okénko ochrany proti zápisu — Windows pak na ni nic nezapíše.");
+        return Tr.T("Tip: u cenné diskety před zálohou zapni ochranu proti zápisu — Windows pak na ni nic nezapíše. U 3,5\" diskety posuň jezdec tak, aby okénko bylo OTEVŘENÉ.");
     }
 
     /// <summary>Lets the tip show again (for tests).</summary>

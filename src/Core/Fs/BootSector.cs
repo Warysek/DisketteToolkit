@@ -36,6 +36,9 @@ public sealed class BootSector
     /// <summary>Atari "sériové číslo" (bajty 8–10), podle něj TOS pozná výměnu diskety.</summary>
     public int AtariSerial => _b[8] | (_b[9] << 8) | (_b[10] << 16);
 
+    /// <summary>PC formatting programs pad the OEM name with spaces, which is not a serial number.</summary>
+    public bool HasAtariSerial => AtariSerial != 0x202020;
+
     public string OemText
     {
         get

@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using AtariFloppy.Core.Analysis;
+using AtariFloppy.Core.Drives;
+using AtariFloppy.Core.Drives.Fdraw;
 using AtariFloppy.Core.I18n;
 
 namespace AtariFloppy.Core.App;
@@ -34,6 +37,52 @@ public sealed class BackupRecord
     public List<string> Missing { get; } = new();
     public List<string> Notes { get; } = new();
     public bool Complete => Missing.Count == 0;
+
+    /// <summary>Record of a disk read with a USB or internal drive.</summary>
+    public static BackupRecord ForDrive(DetectedDrive drive, ISectorDevice device, OperationResult result, DiskGeometry geometry)
+    {
+        var record = new BackupRecord
+        {
+            Drive = Describe(drive),
+            Method = (device is FdrawDevice fdraw ? Tr.F("fdrawcmd.sys, řadič {0}", fdraw.Controller) : Tr.T("ovladač Windows"))
+                     + Tr.F(", až {0} pokusy na stopu i na sektor", DiskOperations.Retries),
+            Format = geometry.ToString(),
+        };
+        record.Missing.AddRange(result.BadSectors.Select(b => b.ToString()));
+        return record;
+    }
+
+    /// <summary>Record of a disk read into an image with a Greaseweazle.</summary>
+    public static BackupRecord ForGreaseweazle(DetectedDrive drive, int retries, string format, SurfaceMap map)
+    {
+        var record = new BackupRecord
+        {
+            Drive = Describe(drive),
+            Method = GreaseweazleMethod(drive) + Tr.F(", až {0} pokusy na stopu", retries),
+            Format = format,
+        };
+        foreach (long lba in map.UnreadableLbas().OrderBy(l => l))
+        {
+            var (track, side, sector) = map.Chs(lba);
+            string reason = map.Reasons.TryGetValue(lba, out var why) ? why : Tr.T("Greaseweazle nepotvrdil, že se přečetl");
+            record.Missing.Add(Tr.F("stopa {0}, strana {1}, sektor {2}: {3}", track, side, sector, reason));
+        }
+        int weak = map.Count(SectorStatus.Weak);
+        if (weak > 0) record.Notes.Add(Tr.F("{0} sektorů je na stopách, které se napoprvé nepřečetly celé — disketa tam slábne.", weak));
+        return record;
+    }
+
+    /// <summary>Record of a flux backup (.scp, .hfe), which has no sectors to check.</summary>
+    public static BackupRecord ForFlux(DetectedDrive drive, int tracks, int revolutions) => new()
+    {
+        Drive = Describe(drive),
+        Method = GreaseweazleMethod(drive),
+        Format = Tr.F("magnetický tok, {0} stop, {1} otáčky na stopu", tracks, revolutions),
+    };
+
+    private static string Describe(DetectedDrive drive) => $"{drive.Id} — {drive.Name} ({drive.KindText})";
+
+    private static string GreaseweazleMethod(DetectedDrive drive) => Tr.F("Greaseweazle (gw.exe: {0})", drive.GwToolPath ?? "gw");
 
     public static string LogPath(string imagePath) => imagePath + ".log.txt";
 

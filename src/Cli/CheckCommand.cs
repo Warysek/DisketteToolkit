@@ -41,7 +41,7 @@ internal static class CheckCommand
         {
             r = SurfaceTest.Run(dev, mode, Ui.Progress, Program.Cancel.Token, beforeWrite: res =>
             {
-                backupPath = SaveBackup(res.Contents, drive);
+                backupPath = SaveBackup(res.Contents, res.Map, drive);
                 Ui.EndProgress();
                 Ui.Dim($"  Záloha před zápisovým testem: {backupPath}");
             });
@@ -49,11 +49,7 @@ internal static class CheckCommand
         finally { Program.Busy = false; }
         Ui.EndProgress();
 
-        if (saveImage != null)
-        {
-            ImageFile.Save(r.Contents, saveImage);
-            Ui.Dim($"  Obsah diskety uložen do {saveImage}");
-        }
+        if (saveImage != null) SaveContents(r.Contents, r.Map, saveImage);
 
         PrintMap(r.Map);
         PrintSurfaceSummary(r);
@@ -61,7 +57,7 @@ internal static class CheckCommand
         if (mode == WriteTestMode.Destructive)
             return RebuildAfterDestructive(dev, r);
 
-        var fs = FileSystemDetector.Detect(r.Contents.Data);
+        var fs = FileSystemDetector.Detect(r.Contents.Data, r.Map.UnreadableLbas());
         PrintFileSystem(fs);
         if (!fs.CanCheck)
         {
@@ -88,7 +84,7 @@ internal static class CheckCommand
         {
             Ui.Error("  Opravu na této disketě neudělám: poškozená je systémová oblast (boot / FAT / adresář).");
             Ui.Error("  Zápis na slábnoucí místa by mohl zničit i to, co se ještě dá přečíst.");
-            string img = backupPath ?? SaveBackup(r.Contents, drive);
+            string img = backupPath ?? SaveBackup(r.Contents, r.Map, drive);
             Ui.Warn($"  Obsah je uložený v {img}. Doporučený postup:");
             Ui.Warn($"    1) dtk check \"{img}\" --repair      (oprava obrazu)");
             Ui.Warn($"    2) dtk write <opravený obraz> {drive.Id} --format   (na JINOU, dobrou disketu)");
@@ -105,7 +101,7 @@ internal static class CheckCommand
         Ui.Write("  Oprava udělá:", ConsoleColor.Gray, true);
         foreach (var a in plan.Actions) Ui.Write("   • " + a, ConsoleColor.Cyan, true);
         Ui.Dim($"  Změní se {changed.Count} sektorů (FAT a adresáře), data souborů zůstanou.");
-        backupPath ??= SaveBackup(r.Contents, drive);
+        backupPath ??= SaveBackup(r.Contents, r.Map, drive);
         Ui.Dim($"  Záloha diskety před opravou: {backupPath}");
         if (!Ui.Confirm("Zapsat opravu na disketu?")) return 1;
 
@@ -157,7 +153,7 @@ internal static class CheckCommand
         if (loaded.Image == null) throw new OperationException(loaded.NotLoadedReason ?? "Obraz nejde načíst.");
         Ui.Field("Geometrie", loaded.Image.Geometry.ToString());
 
-        var fs = FileSystemDetector.Detect(loaded.Image.Data);
+        var fs = FileSystemDetector.Detect(loaded.Image.Data, loaded.UnavailableLbas);
         PrintFileSystem(fs);
         if (!fs.CanCheck)
         {
@@ -217,14 +213,19 @@ internal static class CheckCommand
         Console.WriteLine();
     }
 
-    private static (string, ConsoleColor) Glyph(SectorStatus s) => s switch
+    /// <summary>In the console the color tells the state; a file or another program has no colors, so it gets letters.</summary>
+    private static (string, ConsoleColor) Glyph(SectorStatus s)
     {
-        SectorStatus.Ok => ("█", ConsoleColor.DarkGreen),
-        SectorStatus.Weak => ("█", ConsoleColor.Yellow),
-        SectorStatus.Bad => ("█", ConsoleColor.Red),
-        SectorStatus.WriteFailed => ("█", ConsoleColor.Magenta),
-        _ => ("·", ConsoleColor.DarkGray),
-    };
+        var (letter, color) = s switch
+        {
+            SectorStatus.Ok => ("o", ConsoleColor.DarkGreen),
+            SectorStatus.Weak => ("s", ConsoleColor.Yellow),
+            SectorStatus.Bad => ("X", ConsoleColor.Red),
+            SectorStatus.WriteFailed => ("Z", ConsoleColor.Magenta),
+            _ => ("·", ConsoleColor.DarkGray),
+        };
+        return (Console.IsOutputRedirected || s == SectorStatus.NotTested ? letter : "█", color);
+    }
 
     private static string Name(SectorStatus s) => s switch
     {
@@ -327,5 +328,15 @@ internal static class CheckCommand
         Ui.Write(s, c);
     }
 
-    internal static string SaveBackup(DiskImage img, DetectedDrive drive) => AtariFloppy.Core.App.Backups.Save(img, AtariFloppy.Core.App.Backups.DriveTag(drive));
+    /// <summary>Saves what the check read (option --save); unread sectors put "(NEUPLNA)" into the name.</summary>
+    internal static void SaveContents(DiskImage contents, SurfaceMap map, string path)
+    {
+        var unreadable = map.UnreadableLbas();
+        if (unreadable.Count > 0) path = AtariFloppy.Core.App.Backups.IncompletePath(path);
+        ImageFile.Save(contents, path, unreadable);
+        Ui.Dim($"  Obsah diskety uložen do {path}");
+    }
+
+    internal static string SaveBackup(DiskImage img, SurfaceMap map, DetectedDrive drive) =>
+        AtariFloppy.Core.App.Backups.Save(img, AtariFloppy.Core.App.Backups.DriveTag(drive), map.UnreadableLbas());
 }

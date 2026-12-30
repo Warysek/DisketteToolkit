@@ -921,6 +921,26 @@ internal static class Tests
     {
         Eq(FsKind.FatHybrid, FileSystemDetector.Detect(DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Hybrid).Data).Kind, "hybrid");
         Eq(FsKind.FatAtari, FileSystemDetector.Detect(DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari).Data).Kind, "atari");
+
+        // DOS disks from the 90s without the 55 AA signature (OEM "Jumbo"); a DD disk with the same jump may be an Atari one
+        static byte[] WithoutSignature(DiskGeometry g)
+        {
+            var disk = DiskFormatter.CreateBlank(g, FormatStyle.Pc).Data;
+            new byte[] { 0xEB, 0x1C, 0x90 }.CopyTo(disk, 0);
+            System.Text.Encoding.ASCII.GetBytes("Jumbo   ").CopyTo(disk, 3);
+            Array.Clear(disk, 0x26, 512 - 0x26);
+            return disk;
+        }
+        var jumbo = WithoutSignature(DiskGeometry.Hd1440);
+        Eq(FsKind.FatPc, FileSystemDetector.Detect(jumbo).Kind, "PC disk without signature");
+        Assert(!new BootSector(jumbo).HasAtariSerial, "spaces are not an Atari serial number");
+        Eq(FsKind.FatAtari, FileSystemDetector.Detect(WithoutSignature(DiskGeometry.Dd720)).Kind, "DD disk without signature");
+
+        // "empty" only when everything was read
+        var zeros = new byte[DiskGeometry.Dd720.SizeBytes];
+        Eq(FsKind.Empty, FileSystemDetector.Detect(zeros, new HashSet<long>()).Kind, "everything read, nothing there");
+        Eq(FsKind.Unknown, FileSystemDetector.Detect(zeros, new HashSet<long> { 5 }).Kind, "unread sectors: contents unknown");
+        Assert(FileSystemDetector.Detect(zeros).Name.Contains("nepřečtená"), "plain image: may not have been read at all");
         Eq(FsKind.FatPc, FileSystemDetector.Detect(DiskFormatter.CreateBlank(DiskGeometry.Hd1440, FormatStyle.Pc).Data).Kind, "pc");
         Eq(FsKind.Empty, FileSystemDetector.Detect(new byte[737280]).Kind, "prázdná");
 
@@ -1510,8 +1530,10 @@ internal static class Tests
     {
         string v = AtariFloppy.Core.Drives.Gw.GwSession.Explain("Failed to verify Track 0.0");
         Assert(v.Contains("povrch") && !v.Contains("indexový puls"), "chyba ověření není chybějící index: " + v);
-        Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: GetFluxStatus: No Index").Contains("napájení"), "No Index");
-        Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: Seek: Track 0 not found").Contains("stopu 0"), "Track 0 not found");
+        string noDisk = AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: GetFluxStatus: No Index");
+        Assert(noDisk.Contains("není vložená disketa") && !noDisk.Contains("písmeno"), "No Index: " + noDisk);
+        string wrongDrive = AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: Seek: Track 0 not found");
+        Assert(wrongDrive.Contains("písmeno") && !wrongDrive.Contains("vložená"), "Track 0 not found: " + wrongDrive);
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: GetFluxStatus: Flux Underflow").Contains("USB"), "Flux Underflow");
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Track0 signal absent after seek to cylinder 0").Contains("stopu 0"), "Track0 signal absent");
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Cannot find the Greaseweazle device").Contains("není připojený"), "gw 1.23 without a device");
@@ -1538,7 +1560,8 @@ internal static class Tests
         var hardwareErrors = new[]
         {
             (fatal: "Cannot find the Greaseweazle device", expected: "není připojený"),
-            (fatal: "Command Failed: GetFluxStatus: No Index", expected: "je vložená disketa"),
+            (fatal: "Command Failed: GetFluxStatus: No Index", expected: "není vložená disketa"),
+            (fatal: "Command Failed: Seek: Track 0 not found", expected: "písmeno mechaniky"),
         };
         foreach (var (fatal, expected) in hardwareErrors)
         {
@@ -1555,6 +1578,122 @@ internal static class Tests
         // An error of one format only (here an unknown one) still means that no format was recognised.
         var probe = new AtariFloppy.Core.Drives.Gw.GwSession(FailingGw("Unknown format"), null).Probe();
         Assert(probe.Format == null && probe.Summary.Length > 0, "format error: " + probe.Summary);
+    }
+
+    /// <summary>
+    /// A gw program with prepared answers: when its arguments contain the given text, it prints the lines and ends
+    /// with an error if they contain a fatal one. The first matching answer wins; anything else succeeds silently.
+    /// </summary>
+    private static AtariFloppy.Core.Drives.Gw.GwTool ScriptedGw(params (string arguments, string[] lines)[] answers)
+    {
+        bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+        var script = new System.Text.StringBuilder(windows ? "@echo off\r\n" : "#!/bin/sh\n");
+        for (int i = 0; i < answers.Length; i++)
+        {
+            var (arguments, lines) = answers[i];
+            string output = Path_($"scripted-gw-{i}.txt");
+            File.WriteAllLines(output, lines);
+            int exitCode = lines.Contains("** FATAL ERROR:") ? 1 : 0;
+            script.Append(windows
+                ? $"echo %* | findstr /C:\"{arguments}\" >nul && (type \"{output}\" & exit /b {exitCode})\r\n"
+                : $"case \"$*\" in *\"{arguments}\"*) cat \"{output}\"; exit {exitCode};; esac\n");
+        }
+        script.Append(windows ? "exit /b 0\r\n" : "exit 0\n");
+        string path = Path_(windows ? "scripted-gw.cmd" : "scripted-gw.sh");
+        File.WriteAllText(path, script.ToString());
+        if (!windows)
+        {
+            Sh("chmod", $"+x \"{path}\"", out _);
+        }
+        return AtariFloppy.Core.Drives.Gw.GwTool.Find(path) ?? throw new Exception("scripted gw not found");
+    }
+
+    private static string[] WrittenTracks(IEnumerable<(int cyl, int head)> tracks) =>
+        tracks.Select(t => $"T{t.cyl}.{t.head}: Writing Track (Bitcells)").ToArray();
+
+    private static void T_Gw_WriteTestGoesOnAfterBadTrack()
+    {
+        // 80 tracks, 2 sides; tracks 0.0 and 5.1 are bad, 7.0 needs a second write
+        var allTracks = Enumerable.Range(0, 80).SelectMany(c => new[] { (cyl: c, head: 0), (cyl: c, head: 1) }).ToList();
+        string[] Failure(int cyl, int head) => new[] { "** FATAL ERROR:", $"Failed to verify Track {cyl}.{head}" };
+        var tool = ScriptedGw(
+            ("c=0-79", WrittenTracks(new[] { (0, 0) }).Concat(Failure(0, 0)).ToArray()),
+            ("c=0:h=1", WrittenTracks(new[] { (0, 1) })),
+            ("c=1-79", WrittenTracks(allTracks.Where(t => t.cyl >= 1 && (t.cyl < 5 || t.cyl == 5))).Concat(Failure(5, 1)).ToArray()),
+            ("c=6-79", WrittenTracks(allTracks.Where(t => t.cyl >= 6)).Append("T7.0: Writing Track (Verify Failure: Retry #1)").ToArray()));
+        var format = AtariFloppy.Core.Drives.Gw.GwFormat.ForGeometry(DiskGeometry.Dd720);
+        var image = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari);
+        var liveMap = new SectorMapModel();
+        AtariFloppy.Core.Drives.Gw.GwWriteTest test;
+        using (TrackActivity.Attach(liveMap)) test = new AtariFloppy.Core.Drives.Gw.GwSession(tool, null).WriteTest(image, format);
+        Assert(test.Failed.SetEquals(new[] { (0, 0), (5, 1) }), "failed tracks: " + string.Join(" | ", test.Problems()));
+        Assert(test.Weak.SetEquals(new[] { (7, 0) }), "repeated track");
+        Assert(test.CoversWholeDisk, "whole disk tested");
+        Eq('C', test.Grade?.grade, "grade");
+        var map = test.BuildMap();
+        Eq(SectorStatus.WriteFailed, map.Get(5, 1, 0), "map: failed");
+        Eq(SectorStatus.Weak, map.Get(7, 0, 8), "map: repeated");
+        Eq(SectorStatus.Ok, map.Get(79, 1, 0), "map: good");
+        Eq(18, liveMap.Count(CellState.WriteFailed), "live map keeps both failed tracks");
+
+        // every track fails: stop early and say that the rest was not tested
+        var hopeless = ScriptedGw(allTracks.SelectMany(t => new[]
+        {
+            ($"c={t.cyl}-79", Failure(t.cyl, 0)),
+            ($"c={t.cyl}:h=1", Failure(t.cyl, 1)),
+        }).Distinct().Take(80).ToArray());
+        var stopped = new AtariFloppy.Core.Drives.Gw.GwSession(hopeless, null).WriteTest(image, format);
+        Eq(AtariFloppy.Core.Drives.Gw.GwSession.MaxFailedTracks, stopped.Failed.Count, "stops after the limit");
+        Assert(!stopped.CoversWholeDisk && stopped.Problems().Any(p => p.Contains("není vyzkoušený")), "says that it is not complete");
+
+        // gw ends without an error but writes nothing: no grade
+        var silent = new AtariFloppy.Core.Drives.Gw.GwSession(ScriptedGw(), null).WriteTest(image, format);
+        Assert(silent.Grade == null && silent.Problems().Single().Contains("není úplný"), "nothing written, no grade");
+
+        // an error other than a failed verify still ends the test
+        bool reported = false;
+        try { new AtariFloppy.Core.Drives.Gw.GwSession(ScriptedGw(("write", new[] { "** FATAL ERROR:", "Disk is Write Protected" })), null).WriteTest(image, format); }
+        catch (OperationException e) { reported = e.Message.Contains("proti zápisu"); }
+        Assert(reported, "write protection is reported");
+    }
+
+    private static void T_Gw_SectorsPerTrack()
+    {
+        static AtariFloppy.Core.Drives.Gw.GwSession.ImdTrack Track(params int[] ids) => new(new List<int>(), new Dictionary<int, byte[]>(), 500, ids.ToList());
+        static int Count(int headers, Dictionary<(int, int), AtariFloppy.Core.Drives.Gw.GwSession.ImdTrack>? scan, byte[]? boot) =>
+            AtariFloppy.Core.Drives.Gw.GwSession.SectorsPerTrack(headers, scan, 2, 512, boot);
+        var all18 = Enumerable.Range(1, 18).ToArray();
+        byte[] boot18 = DiskFormatter.CreateBlank(DiskGeometry.Hd1440, FormatStyle.Pc).Data.Take(512).ToArray();
+        byte[] boot9 = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc).Data.Take(512).ToArray();
+
+        Eq(18, Count(26, new() { [(0, 0)] = Track(all18.Concat(all18.Take(8)).ToArray()) }, null), "sectors seen twice are counted once");
+        Eq(18, Count(17, new() { [(0, 0)] = Track(all18.Take(17).ToArray()), [(39, 0)] = Track(all18) }, boot18), "a missing header is added by the boot sector");
+        Eq(17, Count(17, new() { [(0, 0)] = Track(all18.Take(17).ToArray()) }, boot18), "nothing is added when the last sector was seen nowhere");
+        Eq(10, Count(10, new() { [(0, 0)] = Track(Enumerable.Range(1, 10).ToArray()) }, boot9), "sectors beyond the boot sector are kept");
+        Eq(9, Count(9, null, boot18), "without the scan file the count from gw stays");
+    }
+
+    private static void T_Gw_ProbeWithUnevenRotation()
+    {
+        // The second revolution starts elsewhere, so gw reports every sector twice (seen on a real 1.44 MB disk).
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Hd1440, FormatStyle.Pc, null, new Random(5));
+        string steady = Path_("steady.scp"), uneven = Path_("uneven.scp");
+        ToFlux(img, AtariFloppy.Core.Drives.Gw.GwFormat.ForGeometry(DiskGeometry.Hd1440), steady);
+        var flux = ScpFile.Load(steady);
+        var tracks = new Dictionary<(int, int), List<double[]>>();
+        foreach (int c in new[] { 0, 39, 79 })   // the tracks the detection reads
+        {
+            for (int h = 0; h < 2; h++)
+            {
+                var allRevolutions = flux.FluxUs(c, h);
+                double[] revolution = allRevolutions.Take(allRevolutions.Count / flux.Revolutions).ToArray();
+                int shift = revolution.Length / 10;
+                tracks[(c, h)] = new() { revolution, revolution.Skip(shift).Concat(revolution.Take(shift)).ToArray() };
+            }
+        }
+        File.WriteAllBytes(uneven, ScpFile.Build(tracks, 2));
+        var probe = FakeGw(uneven).Probe();
+        Eq(DiskGeometry.Hd1440, probe.Format?.Geometry, "format: " + probe.Summary);
     }
 
     private static void T_Gw_ImdTracks()
@@ -1778,6 +1917,18 @@ internal static class Tests
         Eq(SectorStatus.Ok, map.Get(0, 0, 5), "OK");
         Eq(2, map.Count(SectorStatus.Bad), "2 vadné");
 
+        // a retry that found nothing new does not make the good sectors of the track weak
+        var retried = new AtariFloppy.Core.Drives.Gw.GwOutput();
+        foreach (var l in new[] {
+            "T0.0: IBM MFM (8/9 sectors) from Raw Flux (100000 flux in 200.00ms)",
+            "T0.0: IBM MFM (8/9 sectors) from Raw Flux (100000 flux in 200.00ms) (Retry #1.1)",
+            "T0.0: Giving up: 1 sectors missing",
+            "Cyl-> 0", "H. S: 0", "0. 0: X", "0. 1: .", "0. 2: .", "0. 3: .", "0. 4: .", "0. 5: .", "0. 6: .", "0. 7: .", "0. 8: ." })
+            retried.Feed(l);
+        var retriedMap = retried.BuildMap(new DiskGeometry(1, 1, 9));
+        Eq(1, retriedMap.Count(SectorStatus.Bad), "one bad sector");
+        Eq(0, retriedMap.Count(SectorStatus.Weak), "no weak sector");
+
         var raw = new AtariFloppy.Core.Drives.Gw.GwOutput();
         Eq((12, 1), raw.Feed("T12.1: Raw Flux (100000 flux in 600.00ms)") ?? (-1, -1), "průběh zálohy toku");
 
@@ -1788,6 +1939,7 @@ internal static class Tests
         w.Feed("T5.1: Writing Track (Verify Failure: Retry #1)");
         w.Feed("Command Failed: Failed to verify Track 5.1");
         Assert(w.VerifyRetries.Contains((5, 1)) && w.Fatal != null, "selhání ověření");
+        Assert(w.VerifyFailed.SequenceEqual(new[] { (5, 1) }), "failed track is known");
     }
 
     private static AtariFloppy.Core.Drives.Gw.GwSession FakeGw(string diskFile)
@@ -2702,6 +2854,11 @@ internal static class Tests
         Assert(File.ReadAllText(s2.LogPath!).Contains("stopa 3, strana 0, sektor 4"), "záznam vypíše nepřečtené sektory");
         var s3 = AtariFloppy.Core.App.Backups.Finish(game, bad, Save);
         Eq(Path.Combine(dir, $"game ({tag} 2).st"), s3.Path, "druhá neúplná záloha nepřepíše první");
+
+        // the automatic backup before a write test or a repair follows the same rule
+        var image = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari);
+        Assert(!AtariFloppy.Core.App.Backups.Save(image, "T1", new HashSet<long>(), dir).Contains(tag), "complete backup: normal name");
+        Assert(AtariFloppy.Core.App.Backups.Save(image, "T2", new HashSet<long> { 7 }, dir).Contains($"({tag})"), "unread sector: marked name");
     }
 
     private static void MakeZip(string path, params (string name, byte[] data)[] entries)

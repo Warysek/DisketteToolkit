@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using AtariFloppy.Core;
 using AtariFloppy.Core.Analysis;
+using AtariFloppy.Core.App;
 using AtariFloppy.Core.Drives;
 using AtariFloppy.Core.Drives.Windows;
 using AtariFloppy.Core.Formats;
@@ -213,7 +214,7 @@ internal static class Program
             foreach (var l in loaded.Text.Split('\n')) Ui.Dim("  " + l);
         }
 
-        var fs = FileSystemDetector.Detect(img.Data);
+        var fs = FileSystemDetector.Detect(img.Data, loaded.UnavailableLbas);
         Ui.Field("Systém", fs.Name + (fs.Details != null ? " — " + fs.Details : ""), ConsoleColor.White);
         Ui.Field("K čemu", fs.UsedFor);
         if (fs.CanCheck || fs.Kind is FsKind.OwnLoader or FsKind.Unknown) PrintBootSector(img.BootSector);
@@ -288,7 +289,7 @@ internal static class Program
             Ui.Field("BPB", $"{bs.TotalSectors} sektorů, {bs.SectorsPerTrack} na stopu, {bs.Heads} strany, {bs.SectorsPerCluster * 512} B cluster, média 0x{bs.MediaDescriptor:X2}");
         Ui.Field("Spustitelný (Atari)", bs.IsExecutable ? "ANO — boot sektor obsahuje program (hra, demo, nebo boot virus)" : "ne",
                  bs.IsExecutable ? ConsoleColor.Yellow : ConsoleColor.Gray);
-        Ui.Field("Sériové číslo (Atari)", $"{bs.AtariSerial:X6}");
+        Ui.Field("Sériové číslo (Atari)", bs.HasAtariSerial ? $"{bs.AtariSerial:X6}" : "nemá");
         Ui.Field("Windows ji přečtou", bs.WindowsLikelyReadable ? "pravděpodobně ano" : "spíš ne (chybí PC signatura boot sektoru)");
     }
 
@@ -306,10 +307,20 @@ internal static class Program
         try { img = DiskOperations.ReadDisk(dev, sides, result, Ui.Progress, Cancel.Token); }
         finally { Busy = false; }
         Ui.EndProgress();
-        ImageFile.Save(img, output, BadSector.ToLbas(result.BadSectors, img.Geometry));
         Report(result);
-        Ui.Ok($"Uloženo: {output} ({img.Geometry})");
+        var unreadable = BadSector.ToLbas(result.BadSectors, img.Geometry);
+        SaveBackup(output, BackupRecord.ForDrive(drive, dev, result, img.Geometry), path => ImageFile.Save(img, path, unreadable), img.Geometry.ToString());
         return result.Success ? 0 : 4;
+    }
+
+    /// <summary>Saves a backup with its record; an incomplete one gets "(NEUPLNA)" in its name.</summary>
+    internal static void SaveBackup(string output, BackupRecord record, Action<string> save, string what)
+    {
+        var saved = Backups.Finish(output, record, save);
+        if (record.Complete) Ui.Ok($"Uloženo: {saved.Path} ({what})");
+        else Ui.Warn($"Záloha je NEÚPLNÁ: {record.Missing.Count} sektorů se nepřečetlo a na jejich místě v obrazu nejsou původní data. Uložena jako: {saved.Path}");
+        if (saved.LogPath != null) Ui.Dim("  Záznam o záloze: " + saved.LogPath);
+        else Ui.Warn("  Záznam o záloze se nepodařilo uložit: " + BackupRecord.LogPath(saved.Path));
     }
 
     public static int Write(string path, string driveArg, bool format, bool verify)
