@@ -189,13 +189,34 @@ public sealed class GwSession
         }
     }
 
+    /// <summary>gw did not find the Greaseweazle or could not open its port; expects a lower-case message.</summary>
+    private static bool IsDeviceMissing(string message) =>
+        message.Contains("cannot find the greaseweazle") || message.Contains("could not auto-probe") ||
+        message.Contains("no greaseweazle") || message.Contains("could not open");
+
+    /// <summary>
+    /// The drive gives no track 0 signal or index pulse (no disk, no power, wrong drive); expects a lower-case message.
+    /// Matches the exact firmware texts (Ack in gw usb.py), because "Failed to verify Track 0.0" is a different error.
+    /// </summary>
+    private static bool IsDriveNotReady(string message) =>
+        message.Contains("track 0 not found") || message.Contains("track0 signal absent") || message.Contains("no index");
+
+    /// <summary>
+    /// The error concerns only the format being tried, so another format may still work. Without the device
+    /// or a ready drive no format can be read.
+    /// </summary>
+    private static bool IsFormatError(OperationException error)
+    {
+        string message = error.Message.ToLowerInvariant();
+        return !IsDeviceMissing(message) && !IsDriveNotReady(message);
+    }
+
     public static string Explain(string msg)
     {
         string m = msg.ToLowerInvariant();
-        if (m.Contains("could not auto-probe") || m.Contains("no greaseweazle") || m.Contains("could not open"))
+        if (IsDeviceMissing(m))
             return msg + Tr.T(" — Greaseweazle není připojený, nebo ho používá jiný program.");
-        // přesné hlášky firmwaru (Ack v gw usb.py) — ne jen „track 0“, to je i v „Failed to verify Track 0.0“
-        if (m.Contains("track 0 not found") || m.Contains("track0 signal absent") || m.Contains("no index"))
+        if (IsDriveNotReady(m))
             return msg + Tr.T(" — mechanika nehlásí stopu 0 / indexový puls: je vložená disketa, připojené napájení a správně nastavená mechanika (A/B)?");
         if (m.Contains("failed to verify"))
             return msg + Tr.T(" — zapsaná stopa se po zpětném přečtení neshodovala ani po opakování: disketa má na tomhle místě slabý nebo poškozený povrch.");
@@ -248,6 +269,7 @@ public sealed class GwSession
     // ------------------------------------------------------------------ rozpoznání
 
     /// <summary>Zjistí, jak je vložená disketa naformátovaná: IBM MFM (PC/Atari/MSX…), Amiga, nebo Mac GCR.</summary>
+    /// <exception cref="OperationException">The Greaseweazle is not connected or the drive is not ready.</exception>
     public GwProbe Probe(ProgressHandler? progress = null, CancellationToken ct = default)
     {
         string dir = TempDir();
@@ -260,7 +282,8 @@ public sealed class GwSession
             args.AddRange(new[] { "--diskdefs", Path.Combine(dir, "probe.cfg"), "--format", "probe", "--tracks", "c=0,39,79-83", "--retries", "1",
                                   Path.Combine(dir, "probe.imd") });
             GwOutput? ibm = null;
-            try { ibm = Run("read", args, 1, null, "", ct); } catch (OperationException) { }
+            try { ibm = Run("read", args, 1, null, "", ct); }
+            catch (OperationException e) when (IsFormatError(e)) { }
             if (ibm != null)
             {
                 var final = ibm.FinalReads();
@@ -315,7 +338,7 @@ public sealed class GwSession
                 if (a.TryGetValue((0, 0), out var r) && r.Found > 0)
                     return new GwProbe { Format = GwFormat.Amiga(false), Summary = "Amiga 880 KB (AmigaDOS)" };
             }
-            catch (OperationException) { }
+            catch (OperationException e) when (IsFormatError(e)) { }
             var amh = Common();
             amh.AddRange(new[] { "--format", "amiga.amigados_hd", "--tracks", "c=0", "--retries", "1", Path.Combine(dir, "probehd.adf") });
             try
@@ -324,7 +347,7 @@ public sealed class GwSession
                 if (a.TryGetValue((0, 0), out var r) && r.Found > 0)
                     return new GwProbe { Format = GwFormat.Amiga(true), Summary = "Amiga 1,76 MB (AmigaDOS HD)" };
             }
-            catch (OperationException) { }
+            catch (OperationException e) when (IsFormatError(e)) { }
 
             progress?.Invoke(2, 3, Tr.T("Zkouším formát Mac (GCR)"));
             var mac = Common();
@@ -338,7 +361,7 @@ public sealed class GwSession
                     return new GwProbe { Format = GwFormat.Mac(two), Summary = two ? "Mac 800 KB (GCR)" : "Mac 400 KB (GCR)" };
                 }
             }
-            catch (OperationException) { }
+            catch (OperationException e) when (IsFormatError(e)) { }
 
             return new GwProbe { Summary = Tr.T("Formát se nepodařilo rozpoznat (nenaformátovaná disketa, chráněná hra, nebo formát, který neznám). Zkus zálohu jako tok (.scp).") };
         }
