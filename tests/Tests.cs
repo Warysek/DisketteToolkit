@@ -1514,6 +1514,47 @@ internal static class Tests
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: Seek: Track 0 not found").Contains("stopu 0"), "Track 0 not found");
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Command Failed: GetFluxStatus: Flux Underflow").Contains("USB"), "Flux Underflow");
         Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Track0 signal absent after seek to cylinder 0").Contains("stopu 0"), "Track0 signal absent");
+        Assert(AtariFloppy.Core.Drives.Gw.GwSession.Explain("Cannot find the Greaseweazle device").Contains("není připojený"), "gw 1.23 without a device");
+    }
+
+    /// <summary>A gw program that fails at once with the given fatal error, whatever it is asked to do.</summary>
+    private static AtariFloppy.Core.Drives.Gw.GwTool FailingGw(string fatalError)
+    {
+        bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+        string script = Path_(windows ? "failing-gw.cmd" : "failing-gw.sh");
+        File.WriteAllText(script, windows
+            ? $"@echo ** FATAL ERROR:\r\n@echo {fatalError}\r\n@exit /b 1\r\n"
+            : $"#!/bin/sh\necho '** FATAL ERROR:'\necho '{fatalError}'\nexit 1\n");
+        if (!windows)
+        {
+            Sh("chmod", $"+x \"{script}\"", out _);
+        }
+        return AtariFloppy.Core.Drives.Gw.GwTool.Find(script) ?? throw new Exception("failing gw script not found");
+    }
+
+    private static void T_Gw_ProbeReportsHardwareErrors()
+    {
+        // No format can be read without the device or a disk: say so instead of "format not recognised".
+        var hardwareErrors = new[]
+        {
+            (fatal: "Cannot find the Greaseweazle device", expected: "není připojený"),
+            (fatal: "Command Failed: GetFluxStatus: No Index", expected: "je vložená disketa"),
+        };
+        foreach (var (fatal, expected) in hardwareErrors)
+        {
+            var tool = FailingGw(fatal);
+            int runs = 0;
+            tool.OnCommand = _ => runs++;
+            string message = "";
+            try { new AtariFloppy.Core.Drives.Gw.GwSession(tool, null).Probe(); }
+            catch (OperationException e) { message = e.Message; }
+            Assert(message.Contains(expected), $"{fatal}: {message}");
+            Eq(1, runs, "other formats are not tried: " + fatal);
+        }
+
+        // An error of one format only (here an unknown one) still means that no format was recognised.
+        var probe = new AtariFloppy.Core.Drives.Gw.GwSession(FailingGw("Unknown format"), null).Probe();
+        Assert(probe.Format == null && probe.Summary.Length > 0, "format error: " + probe.Summary);
     }
 
     private static void T_Gw_ImdTracks()
