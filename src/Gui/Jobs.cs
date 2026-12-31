@@ -168,7 +168,8 @@ internal sealed class Jobs
                 var gw = _h.Factory.OpenGw(d, Ct);
                 var fmt = img != null ? GwFormat.ForImage(img) : GwProbe(gw, null);
                 gw.Retries = Math.Max(3, Math.Min(tries, 30));
-                var r = gw.Read(fmt, P, Ct);
+                var r = gw.Read(fmt, P, Ct, GwRetry.Always);
+                foreach (string warning in r.Warnings) Warn(warning);
                 if (img == null)
                 {
                     img = r.Image;
@@ -910,7 +911,7 @@ internal sealed class Jobs
         var gw = _h.Factory.OpenGw(d, Ct);
         Title(Tr.F("Test povrchu a kontrola — {0}", d.Name));
         var fmt = GwProbe(gw, null);
-        var r = gw.Read(fmt, P, Ct);
+        var r = gw.Read(fmt, P, Ct, mode == WriteTestMode.Destructive ? GwRetry.WhenMostWasRead : GwRetry.WhenSomethingWasRead);
         var backup = new BackupState { Path = backupPath };
         if (backup.Path != null) EnsureBackup(r.Image, r.Map, d, backup, "");
         ShowSurface(r.Map, r.Warnings);

@@ -75,6 +75,28 @@ public sealed class GwFormat
         Description = twoSided ? "Mac 800 KB (GCR)" : "Mac 400 KB (GCR)",
     };
 
+    /// <summary>
+    /// Mac GCR disks have more sectors on the outer tracks (12 to 8, by 16 cylinders); their geometry holds only the average.
+    /// </summary>
+    public bool HasZones => Name is "mac.400" or "mac.800";
+
+    /// <summary>All sectors in the order gw stores them in the image.</summary>
+    public IEnumerable<(int cyl, int head, int sector, long lba)> Sectors()
+    {
+        long lba = 0;
+        for (int cyl = 0; cyl < Geometry.Tracks; cyl++)
+        {
+            int sectorsPerTrack = HasZones ? 12 - cyl / 16 : Geometry.SectorsPerTrack;
+            for (int head = 0; head < Geometry.Sides; head++)
+            {
+                for (int sector = 0; sector < sectorsPerTrack; sector++)
+                {
+                    yield return (cyl, head, sector, lba++);
+                }
+            }
+        }
+    }
+
     public static GwFormat Commodore1581() => new()
     {
         Name = "commodore.1581", ImageExt = ".d81", Geometry = new DiskGeometry(80, 2, 10), Description = "Commodore 1581",
@@ -108,6 +130,18 @@ public sealed class GwFormat
         if (amiga || Fs.FileSystemDetector.Detect(img.Data).Kind == Fs.FsKind.Amiga) return Amiga(g.SectorsPerTrack >= 22);
         return ForGeometry(g);
     }
+}
+
+/// <summary>When <see cref="GwSession.Read"/> goes back to the sectors it could not read at first.</summary>
+public enum GwRetry
+{
+    /// <summary>Unless nothing at all was read, which usually means a wrong format.</summary>
+    WhenSomethingWasRead,
+    /// <summary>Even when nothing was read: the user asked for a rescue.</summary>
+    Always,
+    /// <summary>Only when at least half of the disk was read. For a disk that is going to be erased anyway, where many
+    /// minutes of retries bring little.</summary>
+    WhenMostWasRead,
 }
 
 public sealed class GwProbe
@@ -165,7 +199,13 @@ public sealed class GwSession
             return output;
         }
         if (code != 0 || output.Fatal != null)
-            throw new OperationException("Greaseweazle: " + Explain(output.Fatal ?? output.Lines.LastOrDefault(l => l.Trim().Length > 0) ?? Tr.F("gw skončil s kódem {0}", code)));
+        {
+            string reason = output.Fatal ?? output.Lines.LastOrDefault(l => l.Trim().Length > 0) ?? Tr.F("gw skončil s kódem {0}", code);
+            // gw announces a track before it writes it, so the first one may not have been touched yet
+            bool firstTrackOnly = output.Written.Count == 1 && output.VerifyRetries.Count == 0;
+            bool diskChanged = output.Written.Count > 0 && !(firstTrackOnly && StopsBeforeWriting(reason.ToLowerInvariant()));
+            throw new OperationException("Greaseweazle: " + Explain(reason) + (diskChanged ? Tr.T(" Zápis už začal, takže disketa je zčásti přepsaná a její původní obsah není celý.") : ""));
+        }
         return output;
     }
 
@@ -194,10 +234,18 @@ public sealed class GwSession
         }
     }
 
-    /// <summary>gw did not find the Greaseweazle or could not open its port; expects a lower-case message.</summary>
+    /// <summary>
+    /// gw did not find the Greaseweazle, could not open its port, or lost it during the work (the second group are
+    /// errors of the pySerial library that gw uses); expects a lower-case message.
+    /// </summary>
     private static bool IsDeviceMissing(string message) =>
         message.Contains("cannot find the greaseweazle") || message.Contains("could not auto-probe") ||
-        message.Contains("no greaseweazle") || message.Contains("could not open");
+        message.Contains("no greaseweazle") || message.Contains("could not open") ||
+        message.Contains("clearcommerror failed") || message.Contains("readfile failed") ||
+        message.Contains("writefile failed") || message.Contains("getoverlappedresult failed");
+
+    /// <summary>Expects a lower-case message.</summary>
+    private static bool IsWriteProtected(string message) => message.Contains("write protect");
 
     /// <summary>
     /// The head never reached track 0: wrong drive letter, no power or a bad cable; expects a lower-case message.
@@ -208,6 +256,10 @@ public sealed class GwSession
 
     /// <summary>The drive sees no turning disk, usually because none is inserted; expects a lower-case message.</summary>
     private static bool IsIndexMissing(string message) => message.Contains("no index");
+
+    /// <summary>Errors that come before the first write to the disk; expects a lower-case message.</summary>
+    private static bool StopsBeforeWriting(string message) =>
+        IsWriteProtected(message) || IsIndexMissing(message) || IsTrackZeroMissing(message);
 
     /// <summary>
     /// The error concerns only the format being tried, so another format may still work. Without the device
@@ -230,7 +282,7 @@ public sealed class GwSession
             return msg + Tr.T(" — mechanika nevidí otáčení diskety (indexový puls). Nejčastěji není vložená disketa, nebo není zasunutá až na doraz. Jinak se netočí motor nebo je vadné čidlo.");
         if (m.Contains("failed to verify"))
             return msg + Tr.T(" — zapsaná stopa se po zpětném přečtení neshodovala ani po opakování: disketa má na tomhle místě slabý nebo poškozený povrch.");
-        if (m.Contains("write protect")) return Tr.T("Disketa je chráněná proti zápisu. Vyndej ji a v rohu diskety najdi malý posuvný jezdec se čtvercovým okénkem: posuň ho tak, aby okénko bylo ZAKRYTÉ (otevřené okénko = ochrana zapnutá). U 5,25\" diskety odlep nálepku z výřezu na boku. Pak disketu vlož znovu.");
+        if (IsWriteProtected(m)) return Tr.T("Disketa je chráněná proti zápisu. Vyndej ji a v rohu diskety najdi malý posuvný jezdec se čtvercovým okénkem: posuň ho tak, aby okénko bylo ZAKRYTÉ (otevřené okénko = ochrana zapnutá). U 5,25\" diskety odlep nálepku z výřezu na boku. Pak disketu vlož znovu.");
         // firmware hlásí, že mu PC při zápisu nestihlo poslat data (vyprázdněný buffer) — gw to už samo zkoušel znovu
         if (m.Contains("flux underflow"))
             return msg + Tr.T(" — počítač nestihl Greaseweazle posílat data pro zápis přes USB. Zapoj ho přímo do portu v počítači (ne přes rozbočovač nebo přední panel), zkus kratší kabel a zavři programy, které zatěžují počítač. Propustnost ověří Diagnostika mechaniky → Test propustnosti USB.");
@@ -382,7 +434,8 @@ public sealed class GwSession
     /// Sectors per track of the probed disk. gw's scan counts sector headers, and when the rotation is uneven the
     /// same sector shows up at two places of two revolutions (an 18-sector disk was reported as 26), so count the
     /// different sector numbers instead. When track 0 has unreadable headers, the boot sector gives the number,
-    /// but only if a sector with that number was really seen on one of the probed tracks.
+    /// but only if a sector with that number was really seen on one of the probed tracks. Without a boot sector
+    /// the other probed tracks help.
     /// </summary>
     /// <param name="headersFound">Number of headers reported by gw; used only when the scan file is not readable.</param>
     public static int SectorsPerTrack(int headersFound, IReadOnlyDictionary<(int cyl, int head), ImdTrack>? scan, int heads, int bps, byte[]? boot)
@@ -392,15 +445,25 @@ public sealed class GwSession
             return headersFound;
         }
         int measured = firstTrack.SectorIds.Distinct().Count();
-        if (boot == null || boot.Length < 512)
+        var bootSector = boot != null && boot.Length >= 512 ? new Fs.BootSector(boot) : null;
+        bool describesThisDisk = bootSector is { BpbLooksValid: true } && bootSector.BytesPerSector == bps && bootSector.Heads == heads;
+        if (bootSector == null || !describesThisDisk)
         {
-            return measured;
+            return MostSectorsOfSimilarTracks(firstTrack, scan);
         }
-        var bootSector = new Fs.BootSector(boot);
-        bool describesThisDisk = bootSector.BpbLooksValid && bootSector.BytesPerSector == bps && bootSector.Heads == heads;
         bool lastSectorSeen = scan.Values.Any(track => track.SectorIds.Contains(bootSector.SectorsPerTrack));
-        return describesThisDisk && lastSectorSeen ? Math.Max(measured, bootSector.SectorsPerTrack) : measured;
+        return lastSectorSeen ? Math.Max(measured, bootSector.SectorsPerTrack) : measured;
     }
+
+    /// <summary>
+    /// Without a usable boot sector, another probed track can show sectors whose headers are damaged on track 0. It
+    /// has to be recorded at the same rate and contain everything track 0 has; tracks past 79 may be leftovers.
+    /// </summary>
+    private static int MostSectorsOfSimilarTracks(ImdTrack firstTrack, IReadOnlyDictionary<(int cyl, int head), ImdTrack> scan) =>
+        scan.Where(entry => entry.Key.cyl < 80 && entry.Value.RateKbps == firstTrack.RateKbps)
+            .Select(entry => entry.Value.SectorIds.Distinct().ToList())
+            .Where(ids => firstTrack.SectorIds.All(ids.Contains))
+            .Max(ids => ids.Count);
 
     /// <summary>
     /// Počet stop podle souborového systému (BPB v boot sektoru), když BPB sedí s formátem; jinak beze změny.
@@ -468,25 +531,24 @@ public sealed class GwSession
     {
         public DiskImage Image { get; init; } = null!;
         public SurfaceMap Map { get; init; } = null!;
-        public GwOutput Output { get; init; } = null!;
         public List<string> Warnings { get; } = new();
     }
 
-    public ReadResult Read(GwFormat f, ProgressHandler? progress = null, CancellationToken ct = default)
+    /// <summary>
+    /// Reads the disk in two passes: every track once, then only the cylinders with missing sectors, this time with
+    /// retries. gw does not say which sectors a retry found, but the difference between the passes does. The second
+    /// pass also comes later, which itself helps some old disks.
+    /// </summary>
+    public ReadResult Read(GwFormat f, ProgressHandler? progress = null, CancellationToken ct = default, GwRetry retry = GwRetry.WhenSomethingWasRead)
     {
         string dir = TempDir();
         try
         {
-            string tmp = Path.Combine(dir, "disk" + f.ImageExt);
-            var args = Common();
-            args.AddRange(FormatArgs(f, dir));
-            args.AddRange(new[] { "--retries", Retries.ToString(), tmp });
             TrackActivity.Begin(f.Geometry, Tr.T("Čtení diskety (Greaseweazle)"));
-            var output = Run("read", args, f.Geometry.TrackCount, progress, Tr.T("Čtu"), ct, TrackPhase.Reading);
-            if (!File.Exists(tmp)) throw new OperationException(Tr.T("Greaseweazle nevytvořil obraz diskety."));
-            var bytes = File.ReadAllBytes(tmp);
-            var img = new DiskImage(f.Geometry, bytes);
-            var result = new ReadResult { Image = img, Map = output.BuildMap(f.Geometry), Output = output };
+            var (output, bytes) = ReadPass(f, dir, 0, null, Tr.T("Čtu"), progress, ct);
+            var result = new ReadResult { Image = new DiskImage(f.Geometry, bytes), Map = output.BuildMap(f) };
+            ReadMissingAgain(result, f, dir, retry, progress, ct);
+            if (f.HasZones) AddTracksOfMissingSectors(result, f);
             if (TrackActivity.Current != null)
                 for (long l = 0; l < f.Geometry.TotalSectors; l++)
                 {
@@ -501,6 +563,70 @@ public sealed class GwSession
             return result;
         }
         finally { TryDelete(dir); TrackActivity.End(); }
+    }
+
+    /// <param name="cylinders">Null = the whole disk. gw always writes a whole image; tracks it did not read hold a filler.</param>
+    private (GwOutput output, byte[] bytes) ReadPass(GwFormat f, string dir, int retries, IReadOnlyCollection<int>? cylinders, string verb,
+                                                     ProgressHandler? progress, CancellationToken ct)
+    {
+        string file = Path.Combine(dir, (cylinders == null ? "disk" : "again") + f.ImageExt);
+        var args = Common();
+        args.AddRange(FormatArgs(f, dir));
+        if (cylinders != null)
+        {
+            args.AddRange(new[] { "--tracks", "c=" + string.Join(",", cylinders) });
+        }
+        args.AddRange(new[] { "--retries", retries.ToString(), file });
+        int tracks = (cylinders?.Count ?? f.Geometry.Tracks) * f.Geometry.Sides;
+        var output = Run("read", args, tracks, progress, verb, ct, TrackPhase.Reading);
+        if (!File.Exists(file)) throw new OperationException(Tr.T("Greaseweazle nevytvořil obraz diskety."));
+        return (output, File.ReadAllBytes(file));
+    }
+
+    /// <summary>The second pass of <see cref="Read"/>: fills in the sectors it finds and marks them as weak.</summary>
+    private void ReadMissingAgain(ReadResult result, GwFormat f, string dir, GwRetry retry, ProgressHandler? progress, CancellationToken ct)
+    {
+        var missing = result.Map.UnreadableLbas();
+        long total = f.Geometry.TotalSectors;
+        if (missing.Count == 0 || Retries == 0) return;
+        if (missing.Count == total && retry != GwRetry.Always)
+        {
+            result.Warnings.Add(Tr.T("Nepřečetl se ani jeden sektor, opakované čtení jsem proto vynechal. Disketa má nejspíš jiný formát, než jakým ji čtu, nebo je smazaná či nenaformátovaná. Když na ní mají být data, zkus zálohu jako tok (.scp) nebo jinou mechaniku."));
+            return;
+        }
+        if (retry == GwRetry.WhenMostWasRead && missing.Count > total / 2)
+        {
+            result.Warnings.Add(Tr.F("Napoprvé nešlo přečíst {0} z {1} sektorů. Disketa se má stejně smazat, opakované čtení jsem proto vynechal.", missing.Count, total));
+            return;
+        }
+
+        var cylinders = f.Sectors().Where(s => missing.Contains(s.lba)).Select(s => s.cyl).Distinct().ToList();
+        GwOutput output;
+        byte[] bytes;
+        try { (output, bytes) = ReadPass(f, dir, Retries, cylinders, Tr.T("Znovu čtu"), progress, ct); }
+        catch (OperationException e)
+        {
+            result.Warnings.Add(Tr.F("Opakované čtení chybějících sektorů se nedokončilo, zůstává výsledek prvního čtení. {0}", e.Message));
+            return;
+        }
+        var secondMap = output.BuildMap(f);
+        var secondImage = new DiskImage(f.Geometry, bytes);
+        int sectorSize = f.Geometry.BytesPerSector;
+        foreach (long lba in missing.Where(lba => secondMap[lba] == SectorStatus.Ok))
+        {
+            Buffer.BlockCopy(secondImage.Data, (int)(lba * sectorSize), result.Image.Data, (int)(lba * sectorSize), sectorSize);
+            result.Map[lba] = SectorStatus.Weak;
+            result.Map.Reasons[lba] = Tr.T("napoprvé nešel přečíst, povedlo se to až při opakovaném čtení");
+        }
+    }
+
+    /// <summary>The map has the same number of sectors on every track, so for a Mac disk it cannot show the right track.</summary>
+    private static void AddTracksOfMissingSectors(ReadResult result, GwFormat f)
+    {
+        var missing = result.Map.UnreadableLbas();
+        if (missing.Count == 0) return;
+        var tracks = f.Sectors().Where(s => missing.Contains(s.lba)).Select(s => (s.cyl, s.head)).Distinct();
+        result.Warnings.Add(Tr.F("Nečitelné sektory jsou na stopách (stopa.strana): {0}. Disketa Mac má na každé části jiný počet sektorů, čísla stop v mapě a v seznamu jsou proto jen přibližná.", GwWriteTest.TrackList(tracks)));
     }
 
     /// <summary>Záloha jako magnetický tok (.scp / .hfe / .raw) — uchová i kopírovací ochrany.</summary>
@@ -688,6 +814,25 @@ public sealed class GwSession
         a.Add("--force");
         a.Add(cyl.ToString());
         Run("seek", a, 1, null, "", ct);
+    }
+
+    /// <summary>
+    /// Which of the drive letters answer: moves the head to track 0, which fails when no drive is there or it has no power.
+    /// </summary>
+    /// <exception cref="OperationException">The Greaseweazle itself does not work.</exception>
+    public static List<string> AnsweringDrives(GwTool tool, string? device, IEnumerable<string> letters, CancellationToken ct = default)
+    {
+        var answering = new List<string>();
+        foreach (string letter in letters)
+        {
+            try
+            {
+                new GwSession(tool, device, letter).Seek(0, ct);
+                answering.Add(letter);
+            }
+            catch (OperationException e) when (IsTrackZeroMissing(e.Message.ToLowerInvariant())) { }
+        }
+        return answering;
     }
 
     /// <summary>Úroveň vývodu rozhraní (gw pin get): true = vysoká (5 V), false = nízká, null = nejde přečíst.</summary>

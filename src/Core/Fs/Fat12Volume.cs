@@ -25,6 +25,12 @@ public sealed record FatEntry(
     int FirstCluster,
     byte Attributes)
 {
+    /// <summary>Path made of the long names (VFAT) where the disk has them; otherwise the same as Path.</summary>
+    public string LongPath { get; init; } = Path;
+    /// <summary>The last part of LongPath. A damaged disk can have characters in it that Path.GetFileName refuses.</summary>
+    public string LongName => LongPath.Substring(LongPath.LastIndexOf('\\') + 1);
+    /// <summary>The disk stores a longer or accented name than the 8.3 one.</summary>
+    public bool HasLongName => !LongName.Equals(Name, StringComparison.OrdinalIgnoreCase);
     public bool IsHidden => (Attributes & 0x02) != 0;
     public bool IsSystem => (Attributes & 0x04) != 0;
     public bool IsReadOnly => (Attributes & 0x01) != 0;
@@ -114,7 +120,7 @@ public sealed class Fat12Volume
     {
         var result = new List<FatEntry>();
         var visited = new HashSet<int>();
-        ReadDirectory(ReadRootDirectory(), "", result, visited, 0);
+        ReadDirectory(ReadRootDirectory(), "", "", result, visited, 0);
         return result;
     }
 
@@ -139,16 +145,18 @@ public sealed class Fat12Volume
         return buf;
     }
 
-    private void ReadDirectory(byte[] dir, string parent, List<FatEntry> result, HashSet<int> visited, int depth)
+    private void ReadDirectory(byte[] dir, string parent, string longParent, List<FatEntry> result, HashSet<int> visited, int depth)
     {
         if (depth > 16) return;
+        var longName = new VfatLongName();
         for (int i = 0; i + 32 <= dir.Length; i += 32)
         {
             byte first = dir[i];
             if (first == 0x00) break;
-            if (first == 0xE5) continue;
+            if (first == 0xE5) { longName.Clear(); continue; }
             byte attr = dir[i + 11];
-            if (attr == 0x0F) continue;            // dlouhé jméno (VFAT)
+            if (attr == 0x0F) { longName.Add(dir, i); continue; }
+            string? fullName = longName.TakeFor(dir, i);
             if ((attr & 0x08) != 0) continue;      // jmenovka svazku
             string name = DecodeName(dir, i);
             if (name == "." || name == "..") continue;
@@ -156,13 +164,16 @@ public sealed class Fat12Volume
             int cluster = dir[i + 26] | (dir[i + 27] << 8);
             long size = (uint)BitConverter.ToInt32(dir, i + 28);
             bool isDir = (attr & 0x10) != 0;
-            string path = parent.Length == 0 ? name : parent + "\\" + name;
-            result.Add(new FatEntry(path, name, isDir, isDir ? 0 : size, DecodeDateTime(dir, i + 22), cluster, attr));
+            string path = JoinPath(parent, name);
+            string longPath = JoinPath(longParent, fullName ?? name);
+            result.Add(new FatEntry(path, name, isDir, isDir ? 0 : size, DecodeDateTime(dir, i + 22), cluster, attr) { LongPath = longPath });
 
             if (isDir && cluster >= 2 && visited.Add(cluster))
-                ReadDirectory(ReadChain(cluster, -1), path, result, visited, depth + 1);
+                ReadDirectory(ReadChain(cluster, -1), path, longPath, result, visited, depth + 1);
         }
     }
+
+    private static string JoinPath(string parent, string name) => parent.Length == 0 ? name : parent + "\\" + name;
 
     public byte[] ReadFile(FatEntry entry) => ReadChain(entry.FirstCluster, entry.Size);
 

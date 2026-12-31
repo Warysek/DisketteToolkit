@@ -1560,6 +1560,7 @@ internal static class Tests
         var hardwareErrors = new[]
         {
             (fatal: "Cannot find the Greaseweazle device", expected: "není připojený"),
+            (fatal: "ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))", expected: "není připojený"),
             (fatal: "Command Failed: GetFluxStatus: No Index", expected: "není vložená disketa"),
             (fatal: "Command Failed: Seek: Track 0 not found", expected: "písmeno mechaniky"),
         };
@@ -1584,19 +1585,32 @@ internal static class Tests
     /// A gw program with prepared answers: when its arguments contain the given text, it prints the lines and ends
     /// with an error if they contain a fatal one. The first matching answer wins; anything else succeeds silently.
     /// </summary>
-    private static AtariFloppy.Core.Drives.Gw.GwTool ScriptedGw(params (string arguments, string[] lines)[] answers)
+    private static AtariFloppy.Core.Drives.Gw.GwTool ScriptedGw(params (string arguments, string[] lines)[] answers) =>
+        ScriptedGwWithImages(answers.Select(a => (a.arguments, a.lines, (byte[]?)null)).ToArray());
+
+    /// <summary>Like ScriptedGw, but an answer with an image also saves it to the file named by the last argument.</summary>
+    private static AtariFloppy.Core.Drives.Gw.GwTool ScriptedGwWithImages(params (string arguments, string[] lines, byte[]? image)[] answers)
     {
         bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
-        var script = new System.Text.StringBuilder(windows ? "@echo off\r\n" : "#!/bin/sh\n");
+        var script = new System.Text.StringBuilder(windows
+            ? "@echo off\r\nfor %%a in (%*) do set last=%%~a\r\n"
+            : "#!/bin/sh\nfor last; do :; done\n");
         for (int i = 0; i < answers.Length; i++)
         {
-            var (arguments, lines) = answers[i];
+            var (arguments, lines, image) = answers[i];
+            string save = "";
+            if (image != null)
+            {
+                string source = Path_($"scripted-gw-{i}.img");
+                File.WriteAllBytes(source, image);
+                save = windows ? $"copy /y \"{source}\" \"%last%\" >nul & " : $"cp \"{source}\" \"$last\"; ";
+            }
             string output = Path_($"scripted-gw-{i}.txt");
             File.WriteAllLines(output, lines);
             int exitCode = lines.Contains("** FATAL ERROR:") ? 1 : 0;
             script.Append(windows
-                ? $"echo %* | findstr /C:\"{arguments}\" >nul && (type \"{output}\" & exit /b {exitCode})\r\n"
-                : $"case \"$*\" in *\"{arguments}\"*) cat \"{output}\"; exit {exitCode};; esac\n");
+                ? $"echo %* | findstr /C:\"{arguments}\" >nul && ({save}type \"{output}\" & exit /b {exitCode})\r\n"
+                : $"case \"$*\" in *\"{arguments}\"*) {save}cat \"{output}\"; exit {exitCode};; esac\n");
         }
         script.Append(windows ? "exit /b 0\r\n" : "exit 0\n");
         string path = Path_(windows ? "scripted-gw.cmd" : "scripted-gw.sh");
@@ -1657,6 +1671,134 @@ internal static class Tests
         Assert(reported, "write protection is reported");
     }
 
+    /// <summary>The map gw prints after a read: '.' = read, 'X' = missing.</summary>
+    private static string[] ReadSummary(IReadOnlyList<int> cylinders, int sectorsPerTrack, params (int cyl, int head, int sector)[] missing) =>
+        ReadSummary(cylinders, _ => sectorsPerTrack, missing);
+
+    private static string[] ReadSummary(IReadOnlyList<int> cylinders, Func<int, int> sectorsPerTrack, params (int cyl, int head, int sector)[] missing)
+    {
+        char Mark(int cyl, int head, int sector) => sector >= sectorsPerTrack(cyl) ? ' ' : missing.Contains((cyl, head, sector)) ? 'X' : '.';
+        string tens = string.Concat(cylinders.Select((c, i) => i > 0 && cylinders[i - 1] / 10 == c / 10 ? " " : (c / 10).ToString()));
+        var lines = new List<string> { "Cyl-> " + tens, "H. S: " + string.Concat(cylinders.Select(c => c % 10)) };
+        foreach (int head in new[] { 0, 1 })
+        {
+            for (int sector = 0; sector < cylinders.Max(sectorsPerTrack); sector++)
+            {
+                lines.Add($"{head}.{sector,2}: " + string.Concat(cylinders.Select(c => Mark(c, head, sector))));
+            }
+        }
+        return lines.ToArray();
+    }
+
+    private static void T_Gw_SecondPassMarksOnlyWeakSectors()
+    {
+        var geometry = DiskGeometry.Dd720;
+        var format = AtariFloppy.Core.Drives.Gw.GwFormat.ForGeometry(geometry);
+        var wholeDisk = Enumerable.Range(0, 80).ToList();
+        byte[] Filled(byte value) => Enumerable.Repeat(value, (int)geometry.SizeBytes).ToArray();
+        AtariFloppy.Core.Drives.Gw.GwSession.ReadResult Read(out List<string> commands, AtariFloppy.Core.Drives.Gw.GwRetry retry, params (string, string[], byte[]?)[] answers)
+        {
+            var tool = ScriptedGwWithImages(answers);
+            var run = new List<string>();
+            tool.OnCommand = run.Add;
+            commands = run;
+            return new AtariFloppy.Core.Drives.Gw.GwSession(tool, null).Read(format, retry: retry);
+        }
+        const AtariFloppy.Core.Drives.Gw.GwRetry normal = AtariFloppy.Core.Drives.Gw.GwRetry.WhenSomethingWasRead;
+        var missingAtFirst = new[] { (3, 1, 4), (3, 1, 5), (40, 0, 0), (79, 1, 8) };
+        var firstPass = ("--retries 0", ReadSummary(wholeDisk, 9, missingAtFirst), Filled(0x11));
+
+        // the second pass finds three of the four missing sectors and does not find a good one of the first pass
+        var secondPass = ("--retries 3", ReadSummary(new[] { 3, 40, 79 }, 9, (79, 1, 8), (3, 0, 0)), Filled(0x22));
+        var result = Read(out var commands, normal, firstPass, secondPass);
+        Eq(2, commands.Count, "two passes");
+        Assert(commands[1].Contains("c=3,40,79"), "only cylinders with missing sectors: " + commands[1]);
+        Eq(3, result.Map.Count(SectorStatus.Weak), "weak = found by the second pass");
+        Eq(1, result.Map.Count(SectorStatus.Bad), "still missing");
+        Eq(SectorStatus.Weak, result.Map.Get(3, 1, 4), "found by the second pass");
+        Eq(SectorStatus.Ok, result.Map.Get(3, 1, 3), "its neighbour was good at first");
+        Eq(SectorStatus.Ok, result.Map.Get(3, 0, 0), "a sector of the first pass is not lost");
+        byte Content(int cyl, int head, int sector) => result.Image.Data[geometry.Lba(cyl, head, sector) * 512];
+        Eq((byte)0x22, Content(3, 1, 4), "data of the second pass");
+        Eq((byte)0x11, Content(3, 1, 3), "data of the first pass");
+        Eq((byte)0x11, Content(3, 0, 0), "good data are not overwritten");
+
+        // a failed second pass keeps the first result
+        var failed = Read(out _, normal, firstPass, ("--retries 3", new[] { "** FATAL ERROR:", "No Index" }, null));
+        Eq(4, failed.Map.Count(SectorStatus.Bad), "first result is kept");
+        Assert(failed.Warnings.Single().Contains("No Index"), "the failure is reported");
+
+        // nothing read at all: probably a wrong format, retries would only take minutes
+        var everything = wholeDisk.SelectMany(c => Enumerable.Range(0, 18).Select(i => (c, i / 9, i % 9))).ToArray();
+        var nothing = Read(out commands, normal, ("--retries 0", ReadSummary(wholeDisk, 9, everything), Filled(0)));
+        Eq(1, commands.Count, "no second pass");
+        Assert(nothing.Warnings.Single().Contains("jiný formát"), "explains what to try");
+
+        // a rescue tries again even then
+        Read(out commands, AtariFloppy.Core.Drives.Gw.GwRetry.Always, ("--retries 0", ReadSummary(wholeDisk, 9, everything), Filled(0)),
+             ("--retries 3", ReadSummary(wholeDisk, 9), Filled(0)));
+        Eq(2, commands.Count, "a rescue always tries again");
+
+        // most of the disk unreadable: skipped only when the disk is going to be erased
+        var mostly = ("--retries 0", ReadSummary(wholeDisk, 9, everything.Take(1000).ToArray()), Filled(0));
+        Read(out commands, AtariFloppy.Core.Drives.Gw.GwRetry.WhenMostWasRead, mostly);
+        Eq(1, commands.Count, "skipped before an erasing test");
+        Read(out commands, normal, mostly, ("--retries 3", ReadSummary(Enumerable.Range(0, 56).ToList(), 9), Filled(0)));
+        Eq(2, commands.Count, "a backup always tries again");
+    }
+
+    private static void T_Gw_MacZonesInMapAndSecondPass()
+    {
+        // 12 sectors per track on the outer cylinders, 8 on the inner ones; cylinder 40 starts at sector 896 of the image
+        var format = AtariFloppy.Core.Drives.Gw.GwFormat.Mac(twoSided: true);
+        byte[] Filled(byte value) => Enumerable.Repeat(value, (int)format.Geometry.SizeBytes).ToArray();
+        static int SectorsPerTrack(int cyl) => 12 - cyl / 16;
+        var wholeDisk = Enumerable.Range(0, 80).ToList();
+
+        var healthy = new AtariFloppy.Core.Drives.Gw.GwSession(ScriptedGwWithImages(
+            ("--retries 0", ReadSummary(wholeDisk, SectorsPerTrack), Filled(0x11))), null).Read(format);
+        Eq(1600, healthy.Map.Count(SectorStatus.Ok), "a healthy disk has no missing sectors");
+
+        var tool = ScriptedGwWithImages(
+            ("--retries 0", ReadSummary(wholeDisk, SectorsPerTrack, (40, 1, 2), (79, 0, 7)), Filled(0x11)),
+            ("c=40,79", ReadSummary(new[] { 40, 79 }, SectorsPerTrack, (79, 0, 7)), Filled(0x22)));
+        var repaired = new AtariFloppy.Core.Drives.Gw.GwSession(tool, null).Read(format);
+        const int foundLba = 896 + 10 + 2;
+        Eq(SectorStatus.Weak, repaired.Map[foundLba], "sector found by the second pass");
+        Assert(Enumerable.Range(0, 1600).All(lba => repaired.Image.Data[lba * 512] == (lba == foundLba ? 0x22 : 0x11)), "only that sector is replaced");
+        Assert(repaired.Warnings.Single().Contains("79.0"), "the real track of the missing sector is named");
+    }
+
+    private static void T_Gw_AnsweringDriveLetters()
+    {
+        string[] noDrive = { "** FATAL ERROR:", "Command Failed: Seek: Track 0 not found" };
+        List<string> Answering(AtariFloppy.Core.Drives.Gw.GwTool tool) => AtariFloppy.Core.Drives.Gw.GwSession.AnsweringDrives(tool, null, new[] { "A", "B" });
+        Eq("B", string.Join(",", Answering(ScriptedGw(("--drive A", noDrive)))), "only B answers");
+        Eq("", string.Join(",", Answering(ScriptedGw(("seek", noDrive)))), "no drive");
+        bool reported = false;
+        try { Answering(ScriptedGw(("seek", new[] { "** FATAL ERROR:", "Cannot find the Greaseweazle device" }))); }
+        catch (OperationException) { reported = true; }
+        Assert(reported, "a missing Greaseweazle is not a missing drive");
+    }
+
+    private static void T_Gw_ErrorSaysDiskIsPartlyOverwritten()
+    {
+        var format = AtariFloppy.Core.Drives.Gw.GwFormat.ForGeometry(DiskGeometry.Dd720);
+        var image = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Atari);
+        string Failure(params string[] lines)
+        {
+            try { new AtariFloppy.Core.Drives.Gw.GwSession(ScriptedGw(("write", lines)), null).Write(image, format, verify: true); }
+            catch (OperationException e) { return e.Message; }
+            return "";
+        }
+        const string warning = "zčásti přepsaná";
+        Assert(Failure("T0.0: Writing Track (Bitcells)", "** FATAL ERROR:", "Failed to verify Track 0.0").Contains(warning), "a track was written");
+        Assert(!Failure("** FATAL ERROR:", "Command Failed: Seek: Track 0 not found").Contains(warning), "nothing was written");
+        Assert(!Failure("T0.0: Writing Track (Bitcells)", "** FATAL ERROR:", "Command Failed: WriteFlux: No Index").Contains(warning), "no disk inserted");
+        Assert(Failure("T0.0: Writing Track (Bitcells)", "T0.0: Writing Track (Verify Failure: Retry #1)", "** FATAL ERROR:", "Command Failed: WriteFlux: No Index").Contains(warning), "the first track was already written once");
+        Assert(!Failure("T0.0: Writing Track (Bitcells)", "** FATAL ERROR:", "Command Failed: WriteFlux: Disk is Write Protected").Contains(warning), "a protected disk is unchanged");
+    }
+
     private static void T_Gw_SectorsPerTrack()
     {
         static AtariFloppy.Core.Drives.Gw.GwSession.ImdTrack Track(params int[] ids) => new(new List<int>(), new Dictionary<int, byte[]>(), 500, ids.ToList());
@@ -1671,6 +1813,8 @@ internal static class Tests
         Eq(17, Count(17, new() { [(0, 0)] = Track(all18.Take(17).ToArray()) }, boot18), "nothing is added when the last sector was seen nowhere");
         Eq(10, Count(10, new() { [(0, 0)] = Track(Enumerable.Range(1, 10).ToArray()) }, boot9), "sectors beyond the boot sector are kept");
         Eq(9, Count(9, null, boot18), "without the scan file the count from gw stays");
+        Eq(18, Count(17, new() { [(0, 0)] = Track(all18.Take(17).ToArray()), [(39, 0)] = Track(all18) }, null), "no boot sector: another track shows the missing header");
+        Eq(9, Count(9, new() { [(0, 0)] = Track(Enumerable.Range(1, 9).ToArray()), [(80, 0)] = Track(all18) }, null), "leftovers past track 79 do not count");
     }
 
     private static void T_Gw_ProbeWithUnevenRotation()
@@ -1911,23 +2055,10 @@ internal static class Tests
             o.Feed(l);
         Eq(34, o.FoundSectors ?? -1, "nalezeno");
         Assert(o.GaveUp.Contains((1, 0)), "vzdal stopu 1.0");
-        var map = o.BuildMap(new DiskGeometry(2, 2, 9));
+        var map = o.BuildMap(AtariFloppy.Core.Drives.Gw.GwFormat.ForGeometry(new DiskGeometry(2, 2, 9)));
         Eq(SectorStatus.Bad, map.Get(1, 0, 2), "X = vadný");
-        Eq(SectorStatus.Weak, map.Get(0, 1, 0), "opakování = slabý");
         Eq(SectorStatus.Ok, map.Get(0, 0, 5), "OK");
         Eq(2, map.Count(SectorStatus.Bad), "2 vadné");
-
-        // a retry that found nothing new does not make the good sectors of the track weak
-        var retried = new AtariFloppy.Core.Drives.Gw.GwOutput();
-        foreach (var l in new[] {
-            "T0.0: IBM MFM (8/9 sectors) from Raw Flux (100000 flux in 200.00ms)",
-            "T0.0: IBM MFM (8/9 sectors) from Raw Flux (100000 flux in 200.00ms) (Retry #1.1)",
-            "T0.0: Giving up: 1 sectors missing",
-            "Cyl-> 0", "H. S: 0", "0. 0: X", "0. 1: .", "0. 2: .", "0. 3: .", "0. 4: .", "0. 5: .", "0. 6: .", "0. 7: .", "0. 8: ." })
-            retried.Feed(l);
-        var retriedMap = retried.BuildMap(new DiskGeometry(1, 1, 9));
-        Eq(1, retriedMap.Count(SectorStatus.Bad), "one bad sector");
-        Eq(0, retriedMap.Count(SectorStatus.Weak), "no weak sector");
 
         var raw = new AtariFloppy.Core.Drives.Gw.GwOutput();
         Eq((12, 1), raw.Feed("T12.1: Raw Flux (100000 flux in 600.00ms)") ?? (-1, -1), "průběh zálohy toku");
@@ -2068,6 +2199,15 @@ internal static class Tests
         var ra = gwa.Read(p.Format!);
         Assert(ra.Image.Data.SequenceEqual(adf.Data), "Amiga data");
         Eq(FsKind.Amiga, FileSystemDetector.Detect(ra.Image.Data).Kind, "Amiga FS");
+
+        // Mac: zones with a different number of sectors
+        var macFormat = AtariFloppy.Core.Drives.Gw.GwFormat.Mac(twoSided: true);
+        var mac = new DiskImage(macFormat.Geometry, Enumerable.Range(0, (int)macFormat.Geometry.SizeBytes).Select(i => (byte)(i / 512 + i)).ToArray());
+        string diskMac = Path_("mac800.scp");
+        ToFlux(mac, macFormat, diskMac);
+        var macRead = FakeGw(diskMac).Read(macFormat);
+        Assert(macRead.Image.Data.SequenceEqual(mac.Data), "Mac data");
+        Eq(1600, macRead.Map.Count(SectorStatus.Ok), "a healthy Mac disk is complete");
 
         // chybová hláška bez diskety
         var none = FakeGw(Path_("neexistuje.hfe"));
@@ -3080,6 +3220,68 @@ internal static class Tests
         catch (OperationException) { refused = true; }
         Assert(refused && File.ReadAllBytes(msa).SequenceEqual(before), "soubor větší než volné místo: chyba, obraz beze změny");
         Assert(!ImageEdit.CanSave("x.scp") && ImageEdit.CanSave("x.ST"), "do kterých formátů jde ukládat");
+    }
+
+    /// <summary>Puts the long name (one entry, up to 13 characters) and the raw 8.3 name into the root directory of an image.</summary>
+    private static void SetRootNames(DiskImage image, string currentName, byte[] shortName, string? longName)
+    {
+        var boot = new BootSector(image.Data);
+        int root = (boot.ReservedSectors + boot.FatCount * boot.SectorsPerFat) * 512;
+        byte[] wanted = System.Text.Encoding.ASCII.GetBytes(currentName);
+        int entry = Enumerable.Range(0, boot.RootEntries).Select(i => root + i * 32).First(o => image.Data.Skip(o).Take(11).SequenceEqual(wanted));
+        Buffer.BlockCopy(shortName, 0, image.Data, entry, 11);
+        if (longName == null) return;
+
+        // the entries from this one on move by one place to make room
+        Buffer.BlockCopy(image.Data, entry, image.Data, entry + 32, root + boot.RootEntries * 32 - entry - 32);
+        Array.Clear(image.Data, entry, 32);
+        image.Data[entry] = 0x41;
+        image.Data[entry + 11] = 0x0F;
+        image.Data[entry + 13] = shortName.Aggregate((byte)0, (sum, c) => (byte)((sum >> 1 | sum << 7) + c));   // rotate right, then add
+        int[] offsets = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            int character = i < longName.Length ? longName[i] : i == longName.Length ? 0 : 0xFFFF;
+            image.Data[entry + offsets[i]] = (byte)character;
+            image.Data[entry + offsets[i] + 1] = (byte)(character >> 8);
+        }
+    }
+
+    private static void T_Fat12_LongAndAccentedNames()
+    {
+        static byte[] Raw(string name) => name.Select(c => (byte)c).ToArray();
+        var img = DiskFormatter.CreateBlank(DiskGeometry.Dd720, FormatStyle.Pc, null, new Random(24));
+        var writer = new Fat12Writer(img.Data);
+        foreach (var (name, content) in new[] { ("A.ZIP", 1), ("B.TXT", 2), ("C.TXT", 3), ("D.TXT", 4), ("E.TXT", 5) })
+        {
+            writer.AddFile(name, new[] { (byte)content });
+        }
+        SetRootNames(img, "A       ZIP", Raw("Z\u00B5LOHA~1ZIP"), "Záloha 98.zip");   // 0xB5 = Á in CP852
+        SetRootNames(img, "B       TXT", Raw("\u00B5       TXT"), null);              // two accented names that look the same
+        SetRootNames(img, "C       TXT", Raw("\u0090       TXT"), null);
+        SetRootNames(img, "D       TXT", Raw("D       TXT"), "..\\evil.txt");
+        SetRootNames(img, "E       TXT", Raw("E       TXT"), "old name.txt");
+        SetRootNames(img, "E       TXT", Raw("NEW     TXT"), null);                    // renamed in DOS: the long name stayed behind
+
+        var entries = Fat12Volume.TryOpen(img.Data, out _)!.ListAll();
+        Eq("Z_LOHA~1.ZIP=Záloha 98.zip|_.TXT=_.TXT|_.TXT=_.TXT|D.TXT=D.TXT|NEW.TXT=NEW.TXT",
+           string.Join("|", entries.Select(e => e.Path + "=" + e.LongPath)), "short and long names");
+        Assert(entries[0].HasLongName && !entries[1].HasLongName, "which files have a long name");
+
+        string folder = Path.Combine(_tmp, "long-names");
+        Eq(5, Extractor.Extract(img, folder), "extracted files");
+        byte Content(string name) => File.ReadAllBytes(Path.Combine(folder, name)).Single();
+        Eq((byte)1, Content("Záloha 98.zip"), "accents survive");
+        Eq((byte)2, Content("_.TXT"), "first of two equal names");
+        Eq((byte)3, Content("_ (2).TXT"), "the second one does not overwrite the first");
+        Eq((byte)5, Content("NEW.TXT"), "the current name wins over a leftover");
+        string deepFolder = Path.Combine(_tmp, new string('d', Math.Max(1, 231 - Path.GetFullPath(_tmp).Length)));
+        Eq(5, Extractor.Extract(img, deepFolder), "extracted into a very deep folder");
+        Assert(File.Exists(Path.Combine(deepFolder, "Z_LOHA~1.ZIP")), "the short name is used when the path would be too long");
+
+        string rescued = Path.Combine(_tmp, "long-names-rescued");
+        FileRescue.SaveAll(img, rescued, null);
+        Assert(File.Exists(Path.Combine(rescued, "Záloha 98.zip")), "file rescue uses the long name too");
     }
 
     private static void T_FileRescue_SavesReadableAndDeleted()
