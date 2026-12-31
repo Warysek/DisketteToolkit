@@ -78,10 +78,14 @@ public static class Repair
 
 public static partial class Backups
 {
-    /// <summary>Uloží zálohu diskety (zaloha-A-20260929-120000.st) do složky (null = aktuální složka).</summary>
-    public static string Save(DiskImage img, string driveTag, string? folder = null)
+    /// <summary>
+    /// Uloží zálohu diskety (zaloha-A-20260929-120000.st) do složky (null = aktuální složka). S nepřečtenými sektory
+    /// dostane název s „(NEUPLNA)“.
+    /// </summary>
+    public static string Save(DiskImage img, string driveTag, ICollection<long> unreadableLbas, string? folder = null)
     {
         string path = SuggestPath(img, driveTag, folder);
+        if (unreadableLbas.Count > 0) path = IncompletePath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         ImageFile.Save(img, path);
         return path;

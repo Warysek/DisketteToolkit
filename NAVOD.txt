@@ -91,8 +91,10 @@ Co vyzkoušet v 0.6 (Sony USB-FDU):
 
 NOVÉ VE VERZI 0.11
 ------------------
-Vyzkoušeno v simulaci a automatickými testy. NEOVĚŘENO na skutečném hardwaru: zápis .imd na
-disketu, „Ověřit proti obrazu…“ a varování před špatným formátem při čtení skutečné diskety.
+Vyzkoušeno v simulaci a automatickými testy. Přes Greaseweazle vyzkoušeno na skutečných PC
+disketách 1,44 MB: čtení do .img a .imd, převod .imd a porovnání obrazů; zápis .imd jen zčásti (na
+disketě s vadným povrchem, bez ověření). NEOVĚŘENO na skutečném hardwaru: „Ověřit proti obrazu…“,
+varování před špatným formátem a opravy níže.
 „Spustit v emulátoru“ jsem nezkoušel se skutečně nainstalovaným Hatari ani WinUAE (zkoušelo se jen,
 jaké parametry se emulátoru předají; u WinUAE podle jeho dokumentace).
 
@@ -111,7 +113,22 @@ ImageDisk (.imd)
  • Formát .IMD vymyslel a ImageDisk napsal Dave Dunfield — dunfield.classiccmp.org (poděkování je
    i v okně O programu). Popis formátu je volně k použití; kód v Diskette Toolkit je vlastní.
  • Ještě neumím: při převodu .imd na .imd se komentář ztratí a některé cesty uložení (oprava obrazu,
-   úpravy souborů, záloha při zápisovém testu) ukládají vadné sektory jako nuly. TD0 (Teledisk) ne.
+   úpravy souborů) ukládají vadné sektory jako nuly. TD0 (Teledisk) ne.
+
+Opravy po zkouškách s Greaseweazle
+ • Špatně určený formát: když se disketa v mechanice točila neklidně, program počítal některé sektory
+   dvakrát, disketu 1,44 MB určil třeba jako 26 sektorů na stopu a nic z ní nepřečetl. Teď počítá
+   každý sektor jednou.
+ • Obraz, ze kterého se nic nepřečetlo, už program neoznačí za prázdnou disketu.
+ • Diskety pro DOS bez značky 55 AA na konci boot sektoru (1,2 a 1,44 MB) už neoznačí za Atari.
+ • Neúplná záloha dostane „(NEUPLNA)“ v názvu i v příkazové řádce (dtk read) a při záloze před
+   zápisovým testem nebo opravou. K dtk read vznikne i záznam .log.txt.
+ • Zápisový test přes Greaseweazle po vadné stopě pokračuje další. Na konci vypíše všechny vadné
+   stopy a známku; po 20 vadných stopách skončí.
+ • Slabá místa: když opakované čtení stopy nic nepřidalo, její dobré sektory už nejsou „slabé“.
+ • Jiná rada, když mechanika nenajde stopu 0 (písmeno A/B, napájení, kabel), a jiná, když v ní není
+   disketa.
+ • Mapa diskety v příkazové řádce má při uložení do souboru písmena místo barev (o, s, X, Z).
 
 Podívat se dovnitř diskety
  • Otevřít obraz… → tlačítko „Sektory…“ (u každého obrazu kromě .scp) otevře prohlížeč se třemi
@@ -166,7 +183,7 @@ Pomocníci pro Atari
    se obraz nezmění. Před uložením vznikne obvyklá kopie „(před úpravou)“. Roztříštěný soubor se
    takto obnovit nedá; použij Zachránit soubory…
  • Tip na ochranu proti zápisu: při čtení diskety nebo rychlé záloze se jednou za běh programu
-   šedě ve výpisu objeví tip zavřít u cenné diskety okénko ochrany proti zápisu.
+   šedě ve výpisu objeví tip zapnout u cenné diskety ochranu proti zápisu (otevřené okénko).
 
 
 NOVÉ VE VERZI 0.10

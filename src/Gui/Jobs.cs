@@ -75,14 +75,7 @@ internal sealed class Jobs
         Report(result);
         RecordRead(d, img, result.BadSectors.Count, result.BadSectors.Count(b => b.Side == 0), result.BadSectors.Count(b => b.Side == 1),
                    !result.BadSectors.Any(b => b.Track == 0 && b.Side == 0 && b.Sector == 1));
-        var rec = new BackupRecord
-        {
-            Drive = DriveText(d),
-            Method = (dev is FdrawDevice f ? Tr.F("fdrawcmd.sys, řadič {0}", f.Controller) : Tr.T("ovladač Windows"))
-                     + Tr.F(", až {0} pokusy na stopu i na sektor", DiskOperations.Retries),
-            Format = img.Geometry.ToString(),
-        };
-        rec.Missing.AddRange(result.BadSectors.Select(b => b.ToString()));
+        var rec = BackupRecord.ForDrive(d, dev, result, img.Geometry);
         var unreadable = BadSector.ToLbas(result.BadSectors, img.Geometry);
         return SaveBackup(output, rec, p => ImageFile.Save(img, p, unreadable), img.Geometry.ToString());
     }
@@ -90,8 +83,6 @@ internal sealed class Jobs
     /// <summary>Rychlá záloha: bez ptaní do složky záloh, název z mechaniky a času, přípona podle diskety.</summary>
     public string QuickBackup(DetectedDrive d) =>
         ReadDisk(d, Backups.SuggestPath(null, Backups.DriveTag(d), _h.Settings.BackupFolder), SideMode.Auto, autoExtension: true);
-
-    private static string DriveText(DetectedDrive d) => $"{d.Id} — {d.Name} ({d.KindText})";
 
     /// <summary>Uloží zálohu se záznamem a součty (<see cref="Backups.Finish"/>) a vypíše, jak dopadla.</summary>
     private string SaveBackup(string output, BackupRecord rec, Action<string> save, string what)
@@ -346,7 +337,6 @@ internal sealed class Jobs
     {
         var gw = _h.Factory.OpenGw(d, Ct);
         Title(Tr.F("Čtení diskety přes {0} do {1}", d.Name, Path.GetFileName(output)));
-        string method = Tr.F("Greaseweazle (gw.exe: {0})", d.GwToolPath ?? "gw");
         if (DeviceFactory.IsFlux(output))
         {
             int tracks = _h.Settings.Drive.FluxTracks ?? 82, revs = _h.Settings.Drive.Revs;
@@ -365,8 +355,7 @@ internal sealed class Jobs
                 }
                 throw;
             }
-            var frec = new BackupRecord { Drive = DriveText(d), Method = method, Format = Tr.F("magnetický tok, {0} stop, {1} otáčky na stopu", tracks, revs) };
-            string saved = SaveBackup(full, frec, _ => { }, Tr.F("{0} KB", new FileInfo(full).Length / 1024));
+            string saved = SaveBackup(full, BackupRecord.ForFlux(d, tracks, revs), _ => { }, Tr.F("{0} KB", new FileInfo(full).Length / 1024));
             LogGwRpm(gw);
             return saved;
         }
@@ -377,16 +366,7 @@ internal sealed class Jobs
         LogGwRpm(gw);
         RecordRead(d, r.Image, r.Map);
         if (autoExtension) output = Path.ChangeExtension(output, Backups.Extension(r.Image));
-        var rec = new BackupRecord { Drive = DriveText(d), Method = method + Tr.F(", až {0} pokusy na stopu", gw.Retries), Format = fmt.ToString() };
-        for (long l = 0; l < r.Map.Geometry.TotalSectors; l++)
-        {
-            if (r.Map[l] is SectorStatus.Ok or SectorStatus.Weak) continue;
-            var (t, s, n) = r.Map.Chs(l);
-            rec.Missing.Add(Tr.F("stopa {0}, strana {1}, sektor {2}: {3}", t, s, n,
-                                 r.Map.Reasons.TryGetValue(l, out var why) ? why : Tr.T("Greaseweazle nepotvrdil, že se přečetl")));
-        }
-        int weak = r.Map.Count(SectorStatus.Weak);
-        if (weak > 0) rec.Notes.Add(Tr.F("{0} sektorů se přečetlo až na opakovaný pokus — disketa tam slábne.", weak));
+        var rec = BackupRecord.ForGreaseweazle(d, gw.Retries, fmt.ToString(), r.Map);
         var unreadable = r.Map.UnreadableLbas();   // map and image come from the same format geometry
         return SaveBackup(output, rec, p => ImageFile.Save(r.Image, p, unreadable), fmt.ToString());
     }
@@ -855,15 +835,19 @@ internal sealed class Jobs
         public bool Saved;
     }
 
-    private string? EnsureBackup(DiskImage img, DetectedDrive d, BackupState b, string why)
+    /// <param name="map">Co se z diskety přečetlo — záloha s nepřečtenými sektory dostane název s „(NEUPLNA)“.</param>
+    private string? EnsureBackup(DiskImage img, SurfaceMap map, DetectedDrive d, BackupState b, string why)
     {
         if (b.Saved) return b.Path;
         b.Path ??= _h.AskSavePath(why, Backups.SuggestPath(img, Backups.DriveTag(d), _h.Settings.BackupFolder));
         if (b.Path == null) return null;
+        var unreadable = map.UnreadableLbas();
+        if (unreadable.Count > 0) b.Path = Backups.IncompletePath(b.Path);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(b.Path))!);
-        ImageFile.Save(img, b.Path);
+        ImageFile.Save(img, b.Path, unreadable);
         b.Saved = true;
-        Ok(Tr.F("Záloha diskety uložena: {0}", b.Path));
+        if (unreadable.Count > 0) Warn(Tr.F("Záloha diskety je NEÚPLNÁ, chybí v ní {0} sektorů: {1}", unreadable.Count, b.Path));
+        else Ok(Tr.F("Záloha diskety uložena: {0}", b.Path));
         return b.Path;
     }
 
@@ -879,10 +863,10 @@ internal sealed class Jobs
             var backup = new BackupState { Path = backupPath };
             var r = SurfaceTest.Run(dev, mode, P, Ct, beforeWrite: res =>
             {
-                if (EnsureBackup(res.Contents, d, backup, Tr.T("Kam uložit zálohu diskety před zápisovým testem")) == null)
+                if (EnsureBackup(res.Contents, res.Map, d, backup, Tr.T("Kam uložit zálohu diskety před zápisovým testem")) == null)
                     throw new OperationCanceledException();
             });
-            if (mode == WriteTestMode.None && backup.Path != null) EnsureBackup(r.Contents, d, backup, "");
+            if (mode == WriteTestMode.None && backup.Path != null) EnsureBackup(r.Contents, r.Map, d, backup, "");
             ShowSurface(r.Map, r.Warnings);
             RecordRead(d, r.Contents, r.Map);
             if (mode != WriteTestMode.None)
@@ -901,7 +885,7 @@ internal sealed class Jobs
             }
             CheckFileSystem(r.Contents, r.Map, repair, plan =>
             {
-                if (EnsureBackup(r.Contents, d, backup, Tr.T("Kam uložit zálohu diskety před opravou")) == null)
+                if (EnsureBackup(r.Contents, r.Map, d, backup, Tr.T("Kam uložit zálohu diskety před opravou")) == null)
                 {
                     Warn(Tr.T("Bez zálohy opravu nezapíšu."));
                     return;
@@ -916,7 +900,7 @@ internal sealed class Jobs
                 var after = FatDoctor.Check(plan.Repaired, r.Map);
                 if (!after.HasRepairable) Ok(Tr.T("Oprava zapsaná a ověřená. Souborový systém je v pořádku."));
                 else Warn(Tr.T("Oprava zapsaná, ale kontrola pořád něco hlásí — spusť kontrolu znovu."));
-            }, () => EnsureBackup(r.Contents, d, backup, Tr.T("Kam uložit obsah diskety (pro opravu obrazu)")));
+            }, () => EnsureBackup(r.Contents, r.Map, d, backup, Tr.T("Kam uložit obsah diskety (pro opravu obrazu)")));
         }
         finally { dev.Dispose(); }
     }
@@ -928,31 +912,34 @@ internal sealed class Jobs
         var fmt = GwProbe(gw, null);
         var r = gw.Read(fmt, P, Ct);
         var backup = new BackupState { Path = backupPath };
-        if (backup.Path != null) EnsureBackup(r.Image, d, backup, "");
+        if (backup.Path != null) EnsureBackup(r.Image, r.Map, d, backup, "");
         ShowSurface(r.Map, r.Warnings);
         LogGwRpm(gw);
         RecordRead(d, r.Image, r.Map);
         // gw zapisuje vždy celou disketu — nečitelné sektory by přepsal nulami a zbytek dat v nich by byl pryč
-        int unreadable = r.Map.Count(SectorStatus.Bad);
+        var unreadableLbas = r.Map.UnreadableLbas();
+        int unreadable = unreadableLbas.Count;
 
         if (mode == WriteTestMode.PreserveData && unreadable > 0)
             Err(Tr.F("Zápisový test neudělám: {0} sektorů nejde přečíst a Greaseweazle by je přepsal nulami. Zkus nejdřív Záchranu vadné diskety.", unreadable));
         else if (mode != WriteTestMode.None)
         {
-            if (EnsureBackup(r.Image, d, backup, Tr.T("Kam uložit zálohu diskety před zápisovým testem")) == null) throw new OperationCanceledException();
+            if (EnsureBackup(r.Image, r.Map, d, backup, Tr.T("Kam uložit zálohu diskety před zápisovým testem")) == null) throw new OperationCanceledException();
             var content = mode == WriteTestMode.PreserveData ? r.Image : Repair.BlankLike(r.Image, fmt.Name.StartsWith("amiga"));
-            try
+            GwWriteTest writeTest;
+            try { writeTest = gw.WriteTest(content, fmt, P, Ct); }
+            catch (OperationException)
             {
-                var w = gw.Write(content, fmt, true, P, Ct);
-                if (w.VerifyRetries.Count > 0) Warn(Tr.F("U {0} stop se zápis musel opakovat — slabá místa.", w.VerifyRetries.Count));
-                else Ok(Tr.T("Všechny stopy zapsané a ověřené napoprvé."));
-                ShowGrade(MediaChecks.Grade(fmt.Geometry.TrackCount, w.VerifyRetries.Count, 0));
+                Err(Tr.F("Zápisový test se nedokončil, disketa může být zčásti přepsaná. Její původní obsah (to, co se přečetlo) je v {0}.", backup.Path));
+                throw;
             }
-            catch (OperationException e)
+            var problems = writeTest.Problems().ToList();
+            foreach (string problem in problems) Warn(problem);
+            if (problems.Count == 0) Ok(Tr.T("Všechny stopy zapsané a ověřené napoprvé."));
+            if (writeTest.Grade is { } grade) ShowGrade(grade);
+            if (writeTest.Failed.Count > 0)
             {
-                Err(e.Message);
-                ShowGrade(MediaChecks.Grade(fmt.Geometry.TrackCount, 0, 1));
-                Err(Tr.F("Disketa má místa, kam nejde spolehlivě zapisovat. Původní obsah je v {0}.", backup.Path));
+                Err(Tr.F("Disketa má místa, kam nejde spolehlivě zapisovat. Její původní obsah (to, co se přečetlo) je v {0}.", backup.Path));
                 return;
             }
             if (mode == WriteTestMode.Destructive) return;
@@ -960,7 +947,7 @@ internal sealed class Jobs
 
         CheckFileSystem(r.Image, r.Map, repair, plan =>
         {
-            if (EnsureBackup(r.Image, d, backup, Tr.T("Kam uložit zálohu diskety před opravou")) == null)
+            if (EnsureBackup(r.Image, r.Map, d, backup, Tr.T("Kam uložit zálohu diskety před opravou")) == null)
             {
                 Warn(Tr.T("Bez zálohy opravu nezapíšu."));
                 return;
@@ -970,8 +957,7 @@ internal sealed class Jobs
             if (unreadable > 0)
             {
                 var vol = Fat12Volume.TryOpen(plan.Repaired, out _);
-                int withData = Enumerable.Range(0, r.Map.Geometry.TotalSectors)
-                    .Count(l => r.Map[l] == SectorStatus.Bad && (vol == null || vol.HoldsData(l)));
+                int withData = unreadableLbas.Count(lba => vol == null || vol.HoldsData(lba));
                 risk = "\n\n" + Tr.F("POZOR: {0} sektorů nejde přečíst. Greaseweazle na jejich místo zapíše nuly.", unreadable) + "\n" +
                        (withData == 0
                            ? Tr.T("Všechny jsou ve volném místě a oprava je označí jako vadné — nic se tím neztratí.")
@@ -981,13 +967,13 @@ internal sealed class Jobs
             if (!_h.Confirm(Tr.T("Zapsat opravu na disketu? Greaseweazle přepíše celou disketu opraveným obsahem.") + risk, danger: unreadable > 0)) return;
             gw.Write(new DiskImage(r.Image.Geometry, plan.Repaired), fmt, true, P, Ct);
             Ok(Tr.T("Oprava zapsaná a ověřená."));
-        }, () => EnsureBackup(r.Image, d, backup, Tr.T("Kam uložit obsah diskety (pro opravu obrazu)")));
+        }, () => EnsureBackup(r.Image, r.Map, d, backup, Tr.T("Kam uložit obsah diskety (pro opravu obrazu)")));
     }
 
     /// <summary>Rozpozná souborový systém, u FAT12 zkontroluje a případně nabídne bezpečnou opravu.</summary>
     private void CheckFileSystem(DiskImage contents, SurfaceMap map, bool repair, Action<DiskRepairPlan> writeRepair, Func<string?> saveForImageRepair)
     {
-        var fs = FileSystemDetector.Detect(contents.Data);
+        var fs = FileSystemDetector.Detect(contents.Data, map.UnreadableLbas());
         Title(Tr.T("Souborový systém"));
         Info(fs.Name + (fs.Details != null ? " — " + fs.Details : ""));
         Dim(fs.UsedFor);
@@ -1034,7 +1020,7 @@ internal sealed class Jobs
         var img = loaded.Image ?? throw new OperationException(loaded.NotLoadedReason ?? Tr.T("Obraz nejde načíst."));
         LoadWarnings(loaded);
         Info(Tr.F("Geometrie: {0}", img.Geometry));
-        var fs = FileSystemDetector.Detect(img.Data);
+        var fs = FileSystemDetector.Detect(img.Data, loaded.UnavailableLbas);
         Info(fs.Name + (fs.Details != null ? " — " + fs.Details : ""));
         if (!fs.CanCheck) { Dim(Tr.T("Kontrolu souborového systému umím zatím jen u FAT12 (Atari, PC, MSX).")); return; }
         var report = FatDoctor.Check(img.Data);

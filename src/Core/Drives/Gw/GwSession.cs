@@ -140,8 +140,9 @@ public sealed class GwSession
         return a;
     }
 
+    /// <param name="returnOnVerifyFailure">A track that cannot be verified ends gw, but the output is returned instead of an error.</param>
     private GwOutput Run(string action, IEnumerable<string> args, int totalTracks, ProgressHandler? progress, string verb, CancellationToken ct,
-                         TrackPhase? phase = null, CellState doneState = CellState.Read)
+                         TrackPhase? phase = null, CellState doneState = CellState.Read, bool returnOnVerifyFailure = false)
     {
         var output = new GwOutput();
         var seen = new HashSet<(int, int)>();
@@ -159,6 +160,10 @@ public sealed class GwSession
                 progress(Math.Min(seen.Count, totalTracks), totalTracks, Tr.F("{0} stopu {1}, stranu {2}", verb, t.Value.cyl, t.Value.head));
             }
         }, ct);
+        if (returnOnVerifyFailure && output.VerifyFailed.Count > 0)
+        {
+            return output;
+        }
         if (code != 0 || output.Fatal != null)
             throw new OperationException("Greaseweazle: " + Explain(output.Fatal ?? output.Lines.LastOrDefault(l => l.Trim().Length > 0) ?? Tr.F("gw skončil s kódem {0}", code)));
         return output;
@@ -195,11 +200,14 @@ public sealed class GwSession
         message.Contains("no greaseweazle") || message.Contains("could not open");
 
     /// <summary>
-    /// The drive gives no track 0 signal or index pulse (no disk, no power, wrong drive); expects a lower-case message.
+    /// The head never reached track 0: wrong drive letter, no power or a bad cable; expects a lower-case message.
     /// Matches the exact firmware texts (Ack in gw usb.py), because "Failed to verify Track 0.0" is a different error.
     /// </summary>
-    private static bool IsDriveNotReady(string message) =>
-        message.Contains("track 0 not found") || message.Contains("track0 signal absent") || message.Contains("no index");
+    private static bool IsTrackZeroMissing(string message) =>
+        message.Contains("track 0 not found") || message.Contains("track0 signal absent");
+
+    /// <summary>The drive sees no turning disk, usually because none is inserted; expects a lower-case message.</summary>
+    private static bool IsIndexMissing(string message) => message.Contains("no index");
 
     /// <summary>
     /// The error concerns only the format being tried, so another format may still work. Without the device
@@ -208,7 +216,7 @@ public sealed class GwSession
     private static bool IsFormatError(OperationException error)
     {
         string message = error.Message.ToLowerInvariant();
-        return !IsDeviceMissing(message) && !IsDriveNotReady(message);
+        return !IsDeviceMissing(message) && !IsTrackZeroMissing(message) && !IsIndexMissing(message);
     }
 
     public static string Explain(string msg)
@@ -216,8 +224,10 @@ public sealed class GwSession
         string m = msg.ToLowerInvariant();
         if (IsDeviceMissing(m))
             return msg + Tr.T(" — Greaseweazle není připojený, nebo ho používá jiný program.");
-        if (IsDriveNotReady(m))
-            return msg + Tr.T(" — mechanika nehlásí stopu 0 / indexový puls: je vložená disketa, připojené napájení a správně nastavená mechanika (A/B)?");
+        if (IsTrackZeroMissing(m))
+            return msg + Tr.T(" — mechanika nenašla stopu 0. Nejčastěji je zvolené špatné písmeno mechaniky (zkus A místo B nebo naopak), nemá napájení, nebo je špatně zapojený plochý kabel.");
+        if (IsIndexMissing(m))
+            return msg + Tr.T(" — mechanika nevidí otáčení diskety (indexový puls). Nejčastěji není vložená disketa, nebo není zasunutá až na doraz. Jinak se netočí motor nebo je vadné čidlo.");
         if (m.Contains("failed to verify"))
             return msg + Tr.T(" — zapsaná stopa se po zpětném přečtení neshodovala ani po opakování: disketa má na tomhle místě slabý nebo poškozený povrch.");
         if (m.Contains("write protect")) return Tr.T("Disketa je chráněná proti zápisu. Vyndej ji a v rohu diskety najdi malý posuvný jezdec se čtvercovým okénkem: posuň ho tak, aby okénko bylo ZAKRYTÉ (otevřené okénko = ochrana zapnutá). U 5,25\" diskety odlep nálepku z výřezu na boku. Pak disketu vlož znovu.");
@@ -289,7 +299,6 @@ public sealed class GwSession
                 var final = ibm.FinalReads();
                 if (final.TryGetValue((0, 0), out var t0) && t0.Found > 0)
                 {
-                    int spt = Math.Max(t0.Total, t0.Found);
                     int heads = final.TryGetValue((0, 1), out var t01) && t01.Found > 0 ? 2 : 1;
                     // stopa za 79 se počítá, jen když její sektory mají v hlavičce opravdu tohle číslo stopy —
                     // jinak hlava dál nedojela nebo čte přeslech ze stopy 79 (disketa pak vyšla jako 81 stop)
@@ -303,6 +312,7 @@ public sealed class GwSession
                     // dřívějšího formátu — PC disketa 1,44 MB tak vycházela jako 81 stop
                     string note = "";
                     byte[]? boot = imd != null && imd.TryGetValue((0, 0), out var t00) && t00.Sectors.TryGetValue(1, out var b0) ? b0 : null;
+                    int spt = SectorsPerTrack(Math.Max(t0.Total, t0.Found), imd, heads, bps, boot);
                     int fsTracks = TracksOfFileSystem(tracks, heads, spt, bps, boot);
                     if (fsTracks < tracks)
                     {
@@ -369,6 +379,30 @@ public sealed class GwSession
     }
 
     /// <summary>
+    /// Sectors per track of the probed disk. gw's scan counts sector headers, and when the rotation is uneven the
+    /// same sector shows up at two places of two revolutions (an 18-sector disk was reported as 26), so count the
+    /// different sector numbers instead. When track 0 has unreadable headers, the boot sector gives the number,
+    /// but only if a sector with that number was really seen on one of the probed tracks.
+    /// </summary>
+    /// <param name="headersFound">Number of headers reported by gw; used only when the scan file is not readable.</param>
+    public static int SectorsPerTrack(int headersFound, IReadOnlyDictionary<(int cyl, int head), ImdTrack>? scan, int heads, int bps, byte[]? boot)
+    {
+        if (scan == null || !scan.TryGetValue((0, 0), out var firstTrack) || firstTrack.SectorIds.Count == 0)
+        {
+            return headersFound;
+        }
+        int measured = firstTrack.SectorIds.Distinct().Count();
+        if (boot == null || boot.Length < 512)
+        {
+            return measured;
+        }
+        var bootSector = new Fs.BootSector(boot);
+        bool describesThisDisk = bootSector.BpbLooksValid && bootSector.BytesPerSector == bps && bootSector.Heads == heads;
+        bool lastSectorSeen = scan.Values.Any(track => track.SectorIds.Contains(bootSector.SectorsPerTrack));
+        return describesThisDisk && lastSectorSeen ? Math.Max(measured, bootSector.SectorsPerTrack) : measured;
+    }
+
+    /// <summary>
     /// Počet stop podle souborového systému (BPB v boot sektoru), když BPB sedí s formátem; jinak beze změny.
     /// Víc než 80 stop zkracuje jen na stopy za 79 — nikdy pod 80. 40 stop (stopa 79 nešla přečíst) prodlouží
     /// na 80–84, když to BPB říká.
@@ -384,8 +418,11 @@ public sealed class GwSession
         return fs >= 80 && fs < tracks ? fs : tracks;
     }
 
-    /// <summary>Stopa z IMD souboru: čísla stop z hlaviček sektorů, data sektorů podle čísla sektoru a rychlost záznamu.</summary>
-    public sealed record ImdTrack(List<int> CylinderIds, Dictionary<int, byte[]> Sectors, int RateKbps);
+    /// <summary>
+    /// Stopa z IMD souboru: čísla stop z hlaviček sektorů, data sektorů podle čísla sektoru, rychlost záznamu a čísla
+    /// sektorů ze všech hlaviček (i opakovaných a nečitelných).
+    /// </summary>
+    public sealed record ImdTrack(List<int> CylinderIds, Dictionary<int, byte[]> Sectors, int RateKbps, List<int> SectorIds);
 
     /// <summary>
     /// Stopy IMD souboru (ImageDisk), jak ho zapisuje gw: čísla válců z hlaviček sektorů (mapa válců), data
@@ -401,8 +438,16 @@ public sealed class GwSession
             var cylinderIds = track.CylinderMap?.Select(c => (int)c).ToList() ?? Enumerable.Repeat(track.Cylinder, track.Sectors.Length).ToList();
             var sectors = new Dictionary<int, byte[]>();
             for (int i = 0; i < track.Sectors.Length; i++)
-                if (track.Sectors[i].Status != Formats.ImdSectorStatus.Unavailable) sectors[track.SectorIds[i]] = track.Sectors[i].Data;
-            result[(track.Cylinder, track.Head)] = new ImdTrack(cylinderIds, sectors, track.RateKbps);
+            {
+                var status = track.Sectors[i].Status;
+                bool intact = status is Formats.ImdSectorStatus.Normal or Formats.ImdSectorStatus.DeletedMark;
+                // a sector read twice: a damaged copy must not replace the good one
+                if (intact || status != Formats.ImdSectorStatus.Unavailable && !sectors.ContainsKey(track.SectorIds[i]))
+                {
+                    sectors[track.SectorIds[i]] = track.Sectors[i].Data;
+                }
+            }
+            result[(track.Cylinder, track.Head)] = new ImdTrack(cylinderIds, sectors, track.RateKbps, track.SectorIds.Select(id => (int)id).ToList());
         }
         return result;
     }
@@ -506,6 +551,56 @@ public sealed class GwSession
             TrackActivity.Begin(f.Geometry, Tr.T("Zápis na disketu (Greaseweazle)"));
             return Run("write", args, f.Geometry.TrackCount, progress, Tr.T("Zapisuji"), ct, TrackPhase.Writing,
                        verify ? CellState.Verified : CellState.Written);
+        }
+        finally { TryDelete(dir); TrackActivity.End(); }
+    }
+
+    /// <summary>The write test gives up after this many failed tracks: the disk is unusable and every failure costs seconds.</summary>
+    public const int MaxFailedTracks = 20;
+
+    /// <summary>
+    /// Writes the whole disk with verification and goes on after a bad track. gw itself ends at the first track it
+    /// cannot verify, so it is started again from the next one.
+    /// </summary>
+    public GwWriteTest WriteTest(DiskImage img, GwFormat f, ProgressHandler? progress = null, CancellationToken ct = default)
+    {
+        EnsureWriteBandwidth(ct);
+        string dir = TempDir();
+        try
+        {
+            var g = f.Geometry;
+            string tmp = Path.Combine(dir, "disk" + f.ImageExt);
+            var data = new byte[g.SizeBytes];
+            Buffer.BlockCopy(img.Data, 0, data, 0, Math.Min(data.Length, img.Data.Length));
+            File.WriteAllBytes(tmp, data);
+            var formatArgs = FormatArgs(f, dir);
+            var result = new GwWriteTest(g);
+            TrackActivity.Begin(g, Tr.T("Zápis na disketu (Greaseweazle)"));
+
+            var next = (cyl: 0, head: 0);
+            while (next.cyl < g.Tracks && result.Failed.Count < MaxFailedTracks)
+            {
+                // gw takes a range of whole cylinders, so the second side of a half-done one is written on its own
+                bool secondSideOnly = next.head > 0;
+                var args = Common();
+                args.AddRange(formatArgs);
+                args.AddRange(new[] { "--tracks", secondSideOnly ? $"c={next.cyl}:h={next.head}" : $"c={next.cyl}-{g.Tracks - 1}", tmp });
+                int tracksBefore = next.cyl * g.Sides + next.head;
+                ProgressHandler? wholeDiskProgress = progress == null ? null : (done, _, text) => progress(Math.Min(tracksBefore + done, g.TrackCount), g.TrackCount, text);
+                var output = Run("write", args, g.TrackCount, wholeDiskProgress, Tr.T("Zapisuji"), ct, TrackPhase.Writing, CellState.Verified, returnOnVerifyFailure: true);
+                result.Add(output);
+
+                if (output.VerifyFailed.Count > 0)
+                {
+                    var (cyl, head) = output.VerifyFailed.Last();
+                    next = head + 1 < g.Sides ? (cyl, head + 1) : (cyl + 1, 0);
+                }
+                else
+                {
+                    next = secondSideOnly ? (next.cyl + 1, 0) : (g.Tracks, 0);
+                }
+            }
+            return result;
         }
         finally { TryDelete(dir); TrackActivity.End(); }
     }

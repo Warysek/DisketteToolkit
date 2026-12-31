@@ -104,7 +104,7 @@ internal sealed class ImageDialog : DialogBase, IFileDropTarget
         else
         {
             var img = loaded.Image;
-            var fs = FileSystemDetector.Detect(img.Data);
+            var fs = FileSystemDetector.Detect(img.Data, loaded.UnavailableLbas);
             Line(Tr.T("Formát"), img.Geometry.ToString());
             Line(Tr.T("Systém"), fs.Name + (fs.Details != null ? " — " + fs.Details : ""));
             Line(Tr.T("K čemu"), fs.UsedFor, Theme.TextDim);

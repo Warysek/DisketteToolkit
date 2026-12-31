@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using AtariFloppy.Core;
 using AtariFloppy.Core.Analysis;
+using AtariFloppy.Core.App;
 using AtariFloppy.Core.Drives;
 using AtariFloppy.Core.Drives.Gw;
 using AtariFloppy.Core.Formats;
@@ -54,7 +55,7 @@ internal static class GwCommands
             int tracks = Backends.FluxTracks ?? 82;
             Ui.Field("Záloha", $"magnetický tok, {tracks} stop, {Backends.Revs} otáčky na stopu — uchová i kopírovací ochrany");
             Busy(() => gw.ReadFlux(Path.GetFullPath(output), Backends.Revs, tracks, Ui.Progress, Program.Cancel.Token));
-            Ui.Ok($"Uloženo: {output} ({new FileInfo(output).Length / 1024} KB)");
+            Program.SaveBackup(output, BackupRecord.ForFlux(drive, tracks, Backends.Revs), _ => { }, $"{new FileInfo(output).Length / 1024} KB");
             Ui.Dim("  Tok (.scp/.hfe) jde zapsat zpět přes Greaseweazle, použít v Goteku (HFE) nebo převést na obraz.");
             return 0;
         }
@@ -63,8 +64,8 @@ internal static class GwCommands
         var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
         ShowRead(r);
         if (FormatMismatch.Check(r.Image.BootSector, r.Image.Geometry) is { } mismatch) Ui.Warn(mismatch);
-        ImageFile.Save(r.Image, output, r.Map.UnreadableLbas());
-        Ui.Ok($"Uloženo: {output} ({fmt})");
+        Program.SaveBackup(output, BackupRecord.ForGreaseweazle(drive, gw.Retries, fmt.ToString(), r.Map),
+                           path => ImageFile.Save(r.Image, path, r.Map.UnreadableLbas()), fmt.ToString());
         return r.Map.Problems.Any() ? 4 : 0;
     }
 
@@ -145,32 +146,48 @@ internal static class GwCommands
 
         var fmt = ChooseFormat(gw, profileId);
         var r = Busy(() => gw.Read(fmt, Ui.Progress, Program.Cancel.Token));
-        if (saveImage != null) { ImageFile.Save(r.Image, saveImage, r.Map.UnreadableLbas()); Ui.Dim($"  Obsah uložen do {saveImage}"); }
+        if (saveImage != null) CheckCommand.SaveContents(r.Image, r.Map, saveImage);
         ShowRead(r);
 
+        // gw writes whole tracks, so it would overwrite unreadable sectors with a filler
+        int unreadable = r.Map.UnreadableLbas().Count;
+        if (mode == WriteTestMode.PreserveData && unreadable > 0)
+        {
+            Ui.Error($"  Zápisový test neudělám: {unreadable} sektorů nejde přečíst a Greaseweazle by je přepsal nulami.");
+            Ui.Error("  Nejdřív zkus Záchranu vadné diskety v okně programu.");
+            return 4;
+        }
         if (mode != WriteTestMode.None)
         {
-            string backup = CheckCommand.SaveBackup(r.Image, drive);
+            string backup = CheckCommand.SaveBackup(r.Image, r.Map, drive);
             Ui.Dim($"  Záloha před zápisovým testem: {backup}");
             var content = mode == WriteTestMode.PreserveData ? r.Image : AtariFloppy.Core.App.Repair.BlankLike(r.Image, fmt.Name.StartsWith("amiga"));
             Ui.Title(mode == WriteTestMode.PreserveData ? "Zápisový test (zapisuji zpět stejný obsah s ověřením)" : "Zápisový test (nový prázdný formát s ověřením)");
-            try
+            GwWriteTest writeTest;
+            try { writeTest = Busy(() => gw.WriteTest(content, fmt, Ui.Progress, Program.Cancel.Token)); }
+            catch (OperationException)
             {
-                var w = Busy(() => gw.Write(content, fmt, true, Ui.Progress, Program.Cancel.Token));
-                if (w.VerifyRetries.Count > 0) Ui.Warn($"  U {w.VerifyRetries.Count} stop se zápis musel opakovat — slabá místa: " +
-                                                      string.Join(", ", w.VerifyRetries.Take(12).Select(t => $"{t.cyl}.{t.head}")));
-                else Ui.Ok("  Všechny stopy zapsané a ověřené napoprvé.");
+                Ui.Error($"  Zápisový test se nedokončil, disketa může být zčásti přepsaná. Její původní obsah (to, co se přečetlo) je v {backup}.");
+                throw;
             }
-            catch (OperationException e)
+            CheckCommand.PrintMap(writeTest.BuildMap());
+            var problems = writeTest.Problems().ToList();
+            foreach (string problem in problems) Ui.Warn("  " + problem);
+            if (problems.Count == 0) Ui.Ok("  Všechny stopy zapsané a ověřené napoprvé.");
+            if (writeTest.Grade is { } result)
             {
-                Ui.Error("  " + e.Message);
-                Ui.Error($"  Disketa má místa, kam nejde spolehlivě zapisovat. Původní obsah je v {backup}.");
+                var color = result.grade switch { 'A' => ConsoleColor.Green, 'B' => ConsoleColor.Yellow, _ => ConsoleColor.Red };
+                Ui.Write("  Známka diskety: " + result.text, color, true);
+            }
+            if (writeTest.Failed.Count > 0)
+            {
+                Ui.Error($"  Disketa má místa, kam nejde spolehlivě zapisovat. Její původní obsah (to, co se přečetlo) je v {backup}.");
                 return 4;
             }
             if (mode == WriteTestMode.Destructive) return r.Map.Problems.Any() ? 4 : 0;
         }
 
-        var fs = FileSystemDetector.Detect(r.Image.Data);
+        var fs = FileSystemDetector.Detect(r.Image.Data, r.Map.UnreadableLbas());
         CheckCommand.PrintFileSystem(fs);
         if (fs.Kind == FsKind.Amiga)
         {
@@ -187,7 +204,7 @@ internal static class GwCommands
         Ui.Title("Oprava");
         if (report.SystemAreaDamaged)
         {
-            string img = CheckCommand.SaveBackup(r.Image, drive);
+            string img = CheckCommand.SaveBackup(r.Image, r.Map, drive);
             Ui.Error("  Poškozená systémová oblast — opravu na disketu nezapíšu. Oprav obraz a zapiš ho na jinou disketu:");
             Ui.Warn($"    dtk check \"{img}\" --repair");
             return 4;
@@ -195,8 +212,9 @@ internal static class GwCommands
         var repaired = (byte[])r.Image.Data.Clone();
         var done = FatDoctor.Repair(repaired, r.Map);
         foreach (var a in done.Actions) Ui.Write("   • " + a, ConsoleColor.Cyan, true);
-        string bak = CheckCommand.SaveBackup(r.Image, drive);
+        string bak = CheckCommand.SaveBackup(r.Image, r.Map, drive);
         Ui.Dim($"  Záloha diskety před opravou: {bak}");
+        if (unreadable > 0) Ui.Warn($"  POZOR: {unreadable} sektorů nejde přečíst. Greaseweazle na jejich místo zapíše nuly a jejich obsah bude navždy pryč.");
         if (!Ui.Confirm("Zapsat opravu na disketu? (Greaseweazle přepíše celou disketu opraveným obsahem)")) return 1;
         Busy(() => gw.Write(new DiskImage(r.Image.Geometry, repaired), fmt, true, Ui.Progress, Program.Cancel.Token));
         Ui.Ok("  Oprava zapsaná a ověřená.");
